@@ -142,8 +142,10 @@ ENDOSCOPIA_CONTRATOS_NUMS = {200, 198, 142, 237}
 # las del listado "Contratos Vigentes ENDO" (imagen, 2026-07-15), no las del
 # Excel. Se sobreescriben inicio/fin/estado con esos valores hasta que
 # CONTRATOS TODOS se actualice en la fuente (ver SUPUESTOS.txt, punto 2).
+# (2026-11-20) #198 ya viene actualizado en CONTRATOS TODOS (Activado,
+# 01/05/2025–30/04/2027) y se toma del Excel; el override del 31/10/2026 lo
+# dejaba vencido. #200 sigue Expirado en el Excel y se mantiene.
 CONTRATO_OVERRIDE = {
-    198: {"inicio": date(2024, 10, 31), "fin": date(2026, 10, 31), "estado": "Activado"},  # HUAP Endoscopía
     200: {"inicio": date(2026, 7, 8),   "fin": date(2027, 7, 31),  "estado": "Activado"},  # Intermedical Endoscopía
 }
 
@@ -151,7 +153,23 @@ CONTRATO_OVERRIDE = {
 # no ligado a contrato; el resto se agrupa en "Otras Marcas".
 TOP_MARCAS_DESGLOSE = ["TECSERVICE", "NACIONAL", "ICTGROUP", "STEELCO", "PENTAX MEDICAL"]
 
-def linea_negocio_contrato(num_str):
+_LINEA_COL = {"ESTERILIZACION": "Esterilización", "DENTAL": "Dental",
+              "ENDOSCOPIA": "Endoscopía"}   # otra (p. ej. IMAGENES, sin contrato activo) → listas / Esterilización
+
+def linea_negocio_contrato(num_str, linea_excel=None):
+    """Línea de negocio del contrato.
+
+    Desde 2026-11-20 manda la columna «Línea de Negocio» (AO) de CONTRATOS
+    TODOS. Un contrato con varias líneas («ESTERILIZACIÓN; DENTAL; ...») va a
+    Esterilización, el mismo criterio de Panel Facturación para clientes con
+    contratos en más de una línea. Sólo si la columna viene vacía se usan las
+    listas fijas de arriba."""
+    lx = _norm_cli(linea_excel) if linea_excel else ""
+    if lx:
+        if ";" in lx:
+            return "Esterilización"
+        if lx in _LINEA_COL:
+            return _LINEA_COL[lx]
     try:
         n = int(num_str)
     except (TypeError, ValueError):
@@ -214,6 +232,15 @@ def parse_date(val):
                 return datetime.strptime(val[:len(fmt)], fmt).date()
             except Exception:
                 pass
+        # «3/11/2025» (día o mes de un dígito): el recorte a len(fmt) de arriba
+        # lo dejaba en «3/11/202» y el contrato se descartaba sin aviso
+        # (#283 MG Salud y #285 HPM, garantías de Endoscopía).
+        m = re.match(r"\s*(\d{1,2})/(\d{1,2})/(\d{4})\b", val)
+        if m:
+            try:
+                return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            except ValueError:
+                pass
     return None
 
 _MESES_LARGO = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
@@ -243,6 +270,10 @@ def read_contratos(wb):
     contratos = []
     last_coord   = ""
     last_vendedor = ""
+    # «Línea de Negocio» (hoy col. AO) se ubica por su encabezado en la fila 2
+    cab = next(ws.iter_rows(min_row=2, max_row=2, values_only=True), ())
+    i_linea = next((i for i, v in enumerate(cab)
+                    if v and "LINEA DE NEGOCIO" in _norm_cli(v)), None)
 
     for row in ws.iter_rows(min_row=3, values_only=True):
         num_str = safe_str(row[3])
@@ -275,6 +306,8 @@ def read_contratos(wb):
             estado       = override["estado"]
 
         if not fecha_inicio or not fecha_fin:
+            print(f"  ADVERTENCIA: contrato {num_str} ({cliente}) omitido: fecha de inicio/fin "
+                  f"no reconocida ({row[6]!r} / {row[8]!r})")
             continue
 
         # Billing flags per month (columns N–Y = indices 13–24)
@@ -331,7 +364,8 @@ def read_contratos(wb):
             "estado_excel":   estado,   # sin la corrección de «superados» de más abajo
             "programa":       programa,
             "programa2":      programa2,
-            "linea_negocio":  linea_negocio_contrato(num_str),
+            "linea_negocio":  linea_negocio_contrato(
+                num_str, row[i_linea] if i_linea is not None and i_linea < len(row) else None),
             "bajo_contrato":  bajo_contrato,
             "dias_inicio_cli": tpo_activo,
         })
