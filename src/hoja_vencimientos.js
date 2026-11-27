@@ -12,6 +12,7 @@ function initVenc(){
   document.querySelectorAll('#hz-rel .btn').forEach(b=>{b.addEventListener('click',()=>{hzRelF=b.dataset.hr;document.querySelectorAll('#hz-rel .btn').forEach(x=>x.classList.remove('on'));b.classList.add('on');renderHz();});});
   renderSemaforo();
   renderHz();
+  initVA();
 }
 
 function setHz(d,btn){hzDays=d;document.getElementById('hz-sl').value=Math.min(d,730);document.getElementById('hz-lv').textContent=d>=9999?'Todos':d+'d';document.getElementById('hz-badge').textContent=d>=9999?'Todos':d+'d';document.querySelectorAll('.hbtn').forEach(b=>{b.classList.remove('on');b.style.cssText='';});btn.classList.add('on');renderHz();}
@@ -171,10 +172,13 @@ async function _vpPagina(titulo, subtitulo, filas, opt){
 
   const kpis =
     kpi('Contratos', filas.length, new Set(filas.map(d=>d.cliente)).size+' clientes', '#002D73')+
-    kpi('Comercial en riesgo', _vpMM(valCom), com.length+' contratos', '#C00000')+
+    kpi(opt.anual?'Comercial por vencer':'Comercial en riesgo', _vpMM(valCom), com.length+' contratos', '#C00000')+
     kpi('Garantía', _vpMM(valGar), gar.length+' contratos', '#0A7D74')+
-    kpi('Vencidos', filas.filter(d=>d.dias_vence<0).length, 'a la fecha de corte', '#7A0000')+
-    kpi('Vencen ≤30d', filas.filter(d=>d.dias_vence>=0&&d.dias_vence<=30).length, 'acción inmediata', '#D46000');
+    (opt.anual
+      ? kpi('Total por vencer', _vpMM(valCom+valGar), 'Comercial + Garantía', '#33448D')+
+        kpi('Perdidos', filas.filter(d=>(d.estado_relacion||'')==='Perdido').length, 'relación ya terminada', '#7A0000')
+      : kpi('Vencidos', filas.filter(d=>d.dias_vence<0).length, 'a la fecha de corte', '#7A0000')+
+        kpi('Vencen ≤30d', filas.filter(d=>d.dias_vence>=0&&d.dias_vence<=30).length, 'acción inmediata', '#D46000'));
 
   // Resumen por mes de vencimiento, en texto: imprime mejor que el gráfico
   const MESES=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
@@ -361,4 +365,191 @@ function renderSemaforo(){
     document.getElementById(b.ns).textContent=sub.length;
     document.getElementById(b.vs).textContent=`COM:${com.length} GAR:${gar.length}`;
   });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// VENCIMIENTOS POR AÑO — contratos y garantías que vencen en cada uno
+// de los 3 años calendario siguientes al año de corte (con corte en
+// 2026: 2027, 2028 y 2029). Los años salen de la fecha de corte de los
+// datos, así que avanzan solos cuando se actualiza el panel.
+// ═══════════════════════════════════════════════════════════════
+let vaSel = 'todos', vaTip = 'todos', vaRel = 'todos', vaSrch = '', vaChart = null;
+
+// Año de corte: fin − días restantes da la fecha de corte de cualquier contrato.
+function _vaAnioCorte(){
+  const d = DATA.find(x => x.fin && !isNaN(x.dias_vence));
+  if (!d) return new Date().getFullYear();
+  const f = new Date(d.fin + 'T00:00:00');
+  f.setDate(f.getDate() - d.dias_vence);
+  return f.getFullYear();
+}
+function vaAnios(){ const a = _vaAnioCorte(); return [a + 1, a + 2, a + 3]; }
+const _vaAnio = d => +String(d.fin || '').slice(0, 4);
+
+// Filas según año, tipo, relación y búsqueda. `anio` = número o 'todos' (los 3).
+function vaFilas(anio, conBusqueda){
+  const anios = vaAnios();
+  return DATA.filter(d => {
+    const y = _vaAnio(d);
+    const aOk = anio === 'todos' ? anios.indexOf(y) >= 0 : y === anio;
+    const tOk = vaTip === 'todos' || d.tipo === vaTip;
+    const rOk = vaRel === 'todos' || (d.estado_relacion || 'N/D') === vaRel;
+    const sOk = !conBusqueda || !vaSrch || d.cliente.toLowerCase().includes(vaSrch) ||
+                (d.coord || '').toLowerCase().includes(vaSrch);
+    return aOk && tOk && rOk && sOk;
+  }).sort((a, b) => (a.fin < b.fin ? -1 : a.fin > b.fin ? 1 : b.val - a.val));
+}
+
+function initVA(){
+  if (!document.getElementById('va-card')) return;
+  const grupo = (sel, attr, set) => document.querySelectorAll(sel + ' .btn').forEach(b => {
+    b.onclick = () => {
+      set(b.dataset[attr]);
+      document.querySelectorAll(sel + ' .btn').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      renderVA();
+    };
+  });
+  grupo('#va-tip', 'vt', v => vaTip = v);
+  grupo('#va-rel', 'vr', v => vaRel = v);
+  document.getElementById('va-srch').oninput = e => { vaSrch = e.target.value.toLowerCase(); renderVA(); };
+  renderVA();
+}
+
+function vaElegir(a){ vaSel = a === 'todos' ? 'todos' : +a; renderVA(); }
+
+function renderVA(){
+  const anios = vaAnios();
+  const MESES = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+  const resumen = f => {
+    const com = f.filter(d => d.tipo === 'Comercial'), gar = f.filter(d => d.tipo === 'Garantia');
+    return { n: f.length, nc: com.length, ng: gar.length,
+             vc: com.reduce((s, d) => s + d.val, 0), vg: gar.reduce((s, d) => s + d.val, 0),
+             cli: new Set(f.map(d => d.cliente)).size };
+  };
+
+  // Tarjetas: una por año + el total de los 3 (no dependen de la búsqueda)
+  const tarj = [...anios.map((a, i) => ({ k: a, t: a + ' · en ' + (i + 1) + (i ? ' años' : ' año') })),
+                { k: 'todos', t: anios[0] + '–' + anios[2] + ' · los 3 años' }];
+  document.getElementById('va-anios').innerHTML = tarj.map(t => {
+    const r = resumen(vaFilas(t.k, false));
+    return '<button class="va-a' + (vaSel === t.k ? ' on' : '') + '" onclick="vaElegir(\'' + t.k + '\')">' +
+      '<div class="va-y">' + t.t + '</div>' +
+      '<div class="va-v">' + mm(r.vc + r.vg) + '</div>' +
+      '<div class="va-d">' + r.n + ' contratos · ' + r.cli + ' clientes<br>' +
+      'Comercial ' + r.nc + ' · ' + mm(r.vc) + '<br>Garantía ' + r.ng + ' · ' + mm(r.vg) + '</div></button>';
+  }).join('');
+
+  const data = vaFilas(vaSel, true);
+  const r = resumen(data), total = r.vc + r.vg;
+  const nomSel = vaSel === 'todos' ? anios[0] + '–' + anios[2] : String(vaSel);
+  document.getElementById('va-titulo').textContent = 'Vencimientos por año · ' + nomSel;
+
+  document.getElementById('tb-va').innerHTML = data.map(d => {
+    const rel = d.estado_relacion || 'N/D';
+    const relCol = {Nuevo:'#28d2c3', Renovado:'#FFC000', Perdido:'#FF6B6B'}[rel] || '#999';
+    return '<tr>' +
+      '<td class="num">' + d.n + '</td>' +
+      '<td style="font-size:.67rem;min-width:190px">' + shortN(d.cliente) + '</td>' +
+      '<td><span style="background:' + relCol + ';color:#fff;padding:.12rem .35rem;border-radius:3px;font-size:.55rem;font-weight:700;white-space:nowrap">' + rel + '</span></td>' +
+      '<td style="font-size:.62rem;color:var(--mut)">' + shortC(d.coord) + '</td>' +
+      '<td style="font-size:.62rem;color:var(--mut)">' + (d.linea_negocio || '—') + '</td>' +
+      '<td>' + tipoBadge(d.tipo) + '</td>' +
+      '<td style="font-size:.67rem">' + d.fin_fmt + '</td>' +
+      '<td class="num" style="font-size:.67rem">' + d.dias_vence + '</td>' +
+      '<td class="num" style="color:' + (d.val > 0 ? 'var(--az2)' : 'var(--mut)') + '">' + (d.val > 0 ? mm(d.val) : '—') + '</td>' +
+      '<td class="num" style="color:var(--mut)">' + pctOf(d.val, total) + '</td></tr>';
+  }).join('') || '<tr><td colspan="10" style="text-align:center;padding:2rem;color:var(--mut)">Sin contratos que venzan en ' + nomSel + ' con estos filtros</td></tr>';
+
+  document.getElementById('va-ft').textContent = data.length + ' contratos · ' + r.cli + ' clientes · ' +
+    r.nc + ' Comercial (' + mm(r.vc) + ') · ' + r.ng + ' Garantía (' + mm(r.vg) + ')';
+  document.getElementById('va-tot').textContent = mm(total) + ' por vencer en ' + nomSel;
+
+  // Gráfico: por mes si es un año; por trimestre si son los 3
+  const bk = {}, orden = [];
+  const clave = d => {
+    const f = new Date(d.fin + 'T00:00:00');
+    return vaSel === 'todos' ? 'T' + (Math.floor(f.getMonth() / 3) + 1) + ' ' + String(f.getFullYear()).slice(-2)
+                             : MESES[f.getMonth()];
+  };
+  if (vaSel === 'todos') anios.forEach(a => [1, 2, 3, 4].forEach(t => orden.push('T' + t + ' ' + String(a).slice(-2))));
+  else orden.push(...MESES);
+  orden.forEach(k => bk[k] = {com: 0, gar: 0});
+  data.forEach(d => {
+    const k = clave(d); if (!bk[k]) return;
+    if (d.tipo === 'Comercial') bk[k].com += d.val / 1e6; else bk[k].gar += d.val / 1e6;
+  });
+  document.getElementById('va-graf-tit').textContent =
+    'Monto por vencer por ' + (vaSel === 'todos' ? 'trimestre' : 'mes') + ' · ' + nomSel;
+
+  if (vaChart) vaChart.destroy();
+  vaChart = new Chart(document.getElementById('cVaBar').getContext('2d'), {
+    type: 'bar',
+    data: { labels: orden, datasets: [
+      {label: 'Comercial (MM$)', data: orden.map(k => bk[k].com), backgroundColor: C.az2, borderRadius: 4, stack: 's', borderSkipped: false},
+      {label: 'Garantía (MM$)', data: orden.map(k => bk[k].gar), backgroundColor: C.te, borderRadius: 4, stack: 's', borderSkipped: false}
+    ]},
+    options: { responsive: true,
+      plugins: { legend: {position: 'top', labels: {boxWidth: 10, font: {size: 10}}},
+                 tooltip: {callbacks: {label: c => ' ' + c.dataset.label + ': MM$' + fN1(c.raw)}}},
+      scales: { y: {stacked: true, grid: {color: '#E2E6F0'}, ticks: {callback: v => 'MM$' + fN0(v)}},
+                x: {stacked: true, grid: {display: false}, ticks: {font: {size: 9}}}}}
+  });
+}
+
+// Exportar: una hoja por año (las 3 si está elegido «los 3 años»), con los
+// filtros de tipo y relación que hay en pantalla, en el mismo formato que
+// el exportable de vencimientos.
+async function vaExportar(){
+  if (typeof html2canvas === 'undefined' || typeof window.jspdf === 'undefined') {
+    alert('Librerías PDF no cargadas. Verifique conexión a internet e intente de nuevo.');
+    return;
+  }
+  const btn = document.getElementById('va-pdf-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
+  const hoy = (window.APP_DATA || {}).hoy || '';
+  const anios = vaSel === 'todos' ? vaAnios() : [vaSel];
+  const filtro = (vaTip === 'todos' ? 'Contratos y garantías' : vaTip === 'Comercial' ? 'Sólo Comercial' : 'Sólo Garantía') +
+                 (vaRel === 'todos' ? '' : ' · Relación ' + vaRel);
+  let pdf = null, wrap = null;
+  try {
+    const { jsPDF } = window.jspdf;
+    const MM_PX = 25.4 / 96;
+    const nomBase = 'Vencimientos_' + anios.join('-') + '_TS_' + (hoy || '').replace(/[\s/]+/g, '-');
+    for (let i = 0; i < anios.length; i++) {
+      const a = anios[i];
+      wrap = document.createElement('div');
+      wrap.style.cssText = 'position:absolute;left:-99999px;top:0;background:#fff;width:1460px;' +
+        'padding:16px 22px 20px;font-family:Arial,sans-serif;color:#111;box-sizing:border-box';
+      wrap.innerHTML = await _vpPagina('Vencen en ' + a, filtro + (hoy ? ' · Datos al ' + hoy : ''),
+                                       vaFilas(a, false), { anual: true, tituloTabla: 'Contratos que vencen en ' + a });
+      document.body.appendChild(wrap);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const realW = Math.ceil(wrap.getBoundingClientRect().width) || wrap.offsetWidth;
+      const realH = Math.ceil(wrap.getBoundingClientRect().height) || wrap.offsetHeight;
+      const canvas = await html2canvas(wrap, {
+        scale: hdEscala(realW, realH), backgroundColor: '#ffffff', useCORS: true, logging: false,
+        width: realW, height: realH, windowWidth: realW, windowHeight: realH,
+      });
+      wrap.parentNode.removeChild(wrap); wrap = null;
+      const pageW = realW * MM_PX, pageH = realH * MM_PX;
+      if ((window.hdSalida || 'pdf') !== 'pdf') {
+        await hdEntregar(canvas, nomBase + (anios.length > 1 ? '_p' + (i + 1) : ''), pageW, pageH, anios.length > 1);
+        continue;
+      }
+      const orient = pageW >= pageH ? 'landscape' : 'portrait';
+      if (!pdf) pdf = new jsPDF({ orientation: orient, unit: 'mm', format: [pageW, pageH], compress: true });
+      else      pdf.addPage([pageW, pageH], orient);
+      const im = hdImagen(canvas);
+      pdf.addImage(im.data, im.fmt, 0, 0, pageW, pageH);
+    }
+    if (pdf) pdf.save(nomBase + '.pdf');
+    else if (anios.length > 1) hdAviso('Listo: ' + anios.length + ' imágenes descargadas');
+  } catch (err) {
+    console.error('vaExportar:', err);
+    alert('Error al exportar: ' + err.message);
+  } finally {
+    if (wrap && wrap.parentNode) wrap.parentNode.removeChild(wrap);
+    if (btn) { btn.disabled = false; btn.textContent = 'Exportar'; }
+  }
 }
