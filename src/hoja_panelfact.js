@@ -231,6 +231,7 @@ function renderPanelFact(){
     else buckets['>100%']++;
   });
   _pfRenderComposicion();
+  _pfRenderTrimestral();
   const ctxD=document.getElementById('cPfDist');
   if(ctxD){
     if(_chPfDist){_chPfDist.destroy();}
@@ -1077,4 +1078,166 @@ function initPanelFact(){
   const s=document.getElementById("pf-srch");
   if(s)s.addEventListener('input',e=>{pfSrch=e.target.value;_pfRenderDetalle();});
   renderPanelFact();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FACTURACIÓN TRIMESTRAL POR TIPO DE CLIENTE
+// Cada cliente va con toda su facturación (contrato y otras facturaciones) a
+// la categoría que tiene en «Facturación por Tipo de Cliente» (_pcClientes).
+// Datos: APP_DATA.fact_mes_cli (extractor.py · build_fact_mes_cli), la
+// facturación mensual de servicio de la BBDD —la misma base de «Ingresos
+// Totales»— de los dos últimos años; el año en curso llega al mes de corte.
+// Los clientes que facturaron el año anterior y no éste, sin contrato, van en
+// «Sin facturación actual», para que cada año sume su total completo.
+// ═══════════════════════════════════════════════════════════════
+const PT_CAT = [
+  ['act',   'Clientes con contrato activo',   '#002D73'],
+  ['gar',   'Clientes con garantía',          '#0F5DB0'],
+  ['venc',  'Clientes con contrato vencido',  '#7DC9D6'],
+  ['spots', 'Clientes spot sin contrato',     '#F28C28'],
+  ['nuevo', 'Nuevos (sin facturación ' + (ANO_ACTUAL - 1) + ')', '#2BAE66'],
+  ['perd',  'Perdidos (sin facturación actual)', '#D9534F'],
+  ['otros', 'Sin contrato y sin facturación ' + ANO_ACTUAL, '#A0A7B8'],
+];
+let _ptAbierta = null, _chPfTrim = null;
+function ptToggle(k){ _ptAbierta = (_ptAbierta === k) ? null : k; _pfRenderTrimestral(); }
+
+function _ptDatos(){
+  const F = APP_DATA.fact_mes_cli;
+  if (!F || !F.cli) return null;
+  // Categorías de todos los clientes; el filtro de tipo se aplica después,
+  // para que un cliente filtrado no termine en otra categoría.
+  const tipo0 = pfTipo; pfTipo = 'todos';
+  let L; try { L = _pcClientes(); } finally { pfTipo = tipo0; }
+  const idx = {}, porCl = {};
+  L.forEach(d => {
+    idx[_mgNorm(d.n)] = d;
+    const k = _pcClave(d.n);
+    porCl[k] = porCl[k] === undefined ? d : null;
+  });
+  Object.keys(PC_ALIAS).forEach(a => { const d = idx[_mgNorm(PC_ALIAS[a])]; if (d && !idx[_mgNorm(a)]) idx[_mgNorm(a)] = d; });
+
+  const mc = APP_DATA.mes_corte || 12;
+  const Q = [];   // [etiqueta, índice de año, mes desde (0-11), mes hasta, parcial]
+  F.anios.forEach((y, i) => {
+    const hasta = y === ANO_ACTUAL ? mc : 12;
+    for (let q = 0; q < 4; q++) {
+      const m0 = q * 3; if (m0 >= hasta) break;
+      const parcial = m0 + 3 > hasta;
+      Q.push(['T' + (q + 1) + ' ' + y + (parcial ? '*' : ''), i, m0, Math.min(m0 + 3, hasta), parcial]);
+    }
+  });
+  const G = {}; PT_CAT.forEach(c => { G[c[0]] = { q: Q.map(() => 0), cli: {} }; });
+  const iAct = F.anios.indexOf(ANO_ACTUAL);
+  Object.keys(F.cli).forEach(n => {
+    const r = F.cli[n];
+    const d = idx[_mgNorm(n)] || porCl[_pcClave(n)] || null;
+    const tipo = d ? (d.tipo || r.t) : r.t;
+    if (pfTipo !== 'todos' && tipo !== pfTipo) return;
+    const act = iAct >= 0 ? r.m[iAct].reduce((s, v) => s + v, 0) : 0;
+    const cat = d ? d.cat : (act > 0 ? 'spots' : 'otros');
+    const g = G[cat] || G.otros, nom = d ? d.n : n;
+    const v = Q.map(q => r.m[q[1]].slice(q[2], q[3]).reduce((s, x) => s + x, 0));
+    if (!v.some(x => Math.abs(x) >= 1)) return;
+    const c = g.cli[nom] = g.cli[nom] || Q.map(() => 0);
+    v.forEach((x, i) => { g.q[i] += x; c[i] += x; });
+  });
+  return { Q, G, anios: F.anios };
+}
+
+function _pfRenderTrimestral(){
+  const box = document.getElementById('pf-trim-tabla');
+  if (!box) return;
+  const D = _ptDatos();
+  if (!D) { box.innerHTML = '<p style="font-size:.65rem;color:var(--mut)">Sin datos de facturación mensual por cliente.</p>'; return; }
+  const { Q, G, anios } = D;
+  const cats = PT_CAT.filter(c => G[c[0]].q.some(v => Math.abs(v) >= 1));
+  const totQ = Q.map((_, i) => cats.reduce((s, c) => s + G[c[0]].q[i], 0));
+  const sumA = (arr, a) => Q.reduce((s, q, i) => s + (q[1] === a ? arr[i] : 0), 0);
+  const per = 'Ene–' + MES_CORTE_NOMBRE.slice(0, 3);
+
+  // Gráfico: barras apiladas por trimestre
+  const cv = document.getElementById('cPfTrim');
+  if (cv) {
+    if (_chPfTrim) _chPfTrim.destroy();
+    _chPfTrim = safeChart(cv.getContext('2d'), {
+      type: 'bar',
+      data: { labels: Q.map(q => q[0]), datasets: cats.map(c => ({
+        label: c[1], data: G[c[0]].q.map(v => v / 1e6), backgroundColor: c[2], borderWidth: 0, stack: 's' })) },
+      options: { responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } },
+          tooltip: { mode: 'index', callbacks: {
+            label: c => ` ${c.dataset.label}: MM$${fN1(c.raw)} (${totQ[c.dataIndex] ? fN1(c.raw * 1e6 / totQ[c.dataIndex] * 100) : 0}%)`,
+            footer: it => 'Total: MM$' + fN1(totQ[it[0].dataIndex] / 1e6) } } },
+        scales: { x: { stacked: true, grid: { display: false } },
+          y: { stacked: true, min: 0, grid: { color: '#E2E6F0' }, ticks: { callback: v => 'MM$' + fN0(v) } } } }
+    });
+  }
+
+  // Tabla de detalle
+  const SEP = 'border-right:1px solid var(--brd)';
+  const th = (t, al, ex) => '<th style="background:var(--az1);color:#fff;padding:.34rem .5rem;font-size:.55rem;letter-spacing:.03em;' +
+    'text-align:' + al + ';white-space:nowrap;border-right:1px solid rgba(255,255,255,.18);' + (ex || '') + '">' + t + '</th>';
+  const num = (v, st) => '<td style="padding:.28rem .5rem;text-align:right;font-size:.62rem;font-variant-numeric:tabular-nums;white-space:nowrap;' +
+    (st || '') + SEP + '">' + v + '</td>';
+  const mmv = v => Math.abs(v || 0) >= 1 ? fmtMM(v) : '<span style="color:var(--mut)">—</span>';
+  const var_ = (a, b) => b > 0 ? ((a / b - 1) * 100) : null;
+  const iA = anios.indexOf(ANO_ACTUAL), iP = iA - 1;
+  const fila = (k, lbl, col, arr, nCli, ab) => {
+    const t25 = sumA(arr, iP), t26 = sumA(arr, iA);
+    let h = '<tr style="cursor:pointer;' + (ab ? 'background:var(--bg2);' : '') + '" onclick="ptToggle(\'' + k + '\')" title="Clic para ver los clientes">' +
+      '<td style="padding:.28rem .5rem;font-size:.64rem;white-space:nowrap;' + SEP + '">' +
+      '<span style="color:var(--mut);font-size:.55rem;display:inline-block;width:.8rem">' + (ab ? '▾' : '▸') + '</span>' +
+      '<span style="display:inline-block;width:.6rem;height:.6rem;border-radius:2px;background:' + col + ';margin-right:.35rem;vertical-align:-1px"></span>' +
+      lbl + ' <span style="color:var(--mut)">(' + nCli + ')</span></td>' +
+      arr.map((v, i) => num(mmv(v), Q[i][1] === iA ? 'font-weight:600;' : 'color:var(--mut);')).join('') +
+      num(mmv(t25), 'font-weight:700;color:var(--mut);') + num(mmv(t26), 'font-weight:800;') +
+      num(t26 && totQ.length ? (t26 / sumA(totQ, iA) * 100).toFixed(1).replace('.', ',') + '%' : '—', 'color:var(--mut);') + '</tr>';
+    return h;
+  };
+  const nCol = Q.length + 4;
+  let body = '';
+  cats.forEach(c => {
+    const g = G[c[0]], ab = _ptAbierta === c[0];
+    const lista = Object.keys(g.cli).map(n => [n, g.cli[n]]);
+    body += fila(c[0], c[1], c[2], g.q, lista.length, ab);
+    if (ab) {
+      const ord = lista.sort((a, b) => (sumA(b[1], iA) - sumA(a[1], iA)) || (sumA(b[1], iP) - sumA(a[1], iP)));
+      body += ord.map(([n, arr], i) => '<tr style="background:' + (i % 2 ? 'var(--bg)' : 'var(--bg2)') + '">' +
+        '<td style="padding:.16rem .5rem .16rem 1.6rem;font-size:.58rem;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + SEP + '" title="' + n + '">' +
+        '<span style="color:var(--mut);display:inline-block;width:1.6rem">' + (i + 1) + '</span>' + n + '</td>' +
+        arr.map(v => num(mmv(v), 'font-size:.58rem;color:var(--mut);')).join('') +
+        num(mmv(sumA(arr, iP)), 'font-size:.58rem;color:var(--mut);') + num(mmv(sumA(arr, iA)), 'font-size:.58rem;font-weight:700;') +
+        num(sumA(totQ, iA) ? (sumA(arr, iA) / sumA(totQ, iA) * 100).toFixed(1).replace('.', ',') + '%' : '—', 'font-size:.58rem;color:var(--mut);') + '</tr>'
+      ).join('');
+    }
+  });
+  const t25 = sumA(totQ, iP), t26 = sumA(totQ, iA);
+  box.innerHTML = '<table style="width:100%;border-collapse:collapse;min-width:1000px"><thead><tr>' +
+    th('TIPO DE CLIENTE', 'left') + Q.map(q => th(q[0].toUpperCase(), 'right', q[1] === iA ? 'background:#0F5DB0' : '')).join('') +
+    th('TOTAL ' + anios[iP], 'right') + th(ANO_ACTUAL + ' (' + per.toUpperCase() + ')', 'right') + th('% ' + ANO_ACTUAL, 'right') +
+    '</tr></thead><tbody>' + body +
+    '<tr style="background:var(--az3);color:#fff;font-weight:800">' +
+      '<td style="padding:.34rem .5rem;font-size:.64rem;' + SEP + '">TOTAL</td>' +
+      totQ.map((v, i) => num(fmtMM(v), 'color:' + (Q[i][1] === iA ? '#FFC000' : '#B8C1D8') + ';')).join('') +
+      num(fmtMM(t25), 'color:#B8C1D8;') + num(fmtMM(t26), 'color:#FFC000;') + num('100%', 'color:#fff;') + '</tr>' +
+    '<tr><td style="padding:.28rem .5rem;font-size:.6rem;color:var(--mut);' + SEP + '">Variación vs mismo trimestre ' + anios[iP] + '</td>' +
+      Q.map((q, i) => {
+        if (q[1] !== iA) return num('');
+        const j = Q.findIndex(x => x[1] === iP && x[0].slice(0, 2) === q[0].slice(0, 2));
+        const v = j >= 0 && !q[4] ? var_(totQ[i], totQ[j]) : null;
+        return num(v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1).replace('.', ',') + '%',
+          'font-size:.58rem;color:' + (v == null ? 'var(--mut)' : v >= 0 ? 'var(--gr,#2BAE66)' : 'var(--rd)') + ';');
+      }).join('') + '<td colspan="3"></td></tr>' +
+    '</tbody></table>' +
+    '<p style="font-size:.55rem;color:var(--mut);margin:.5rem 0 0;line-height:1.5">' +
+    'Facturación de servicio de la BBDD (Servicio Técnico, REAS y Trazabilidad; la misma base de «Ingresos Totales»), por mes de ' +
+    'factura. Cada cliente va con <strong>toda su facturación</strong> —contrato y otras facturaciones— a la categoría que tiene hoy en ' +
+    '«Facturación por Tipo de Cliente»; por eso los trimestres de ' + anios[iP] + ' muestran cuánto facturaban entonces los clientes ' +
+    'que hoy están en cada categoría. <strong>Sin contrato y sin facturación ' + ANO_ACTUAL + '</strong>: facturaron en ' + anios[iP] +
+    ', no tuvieron contrato y en ' + ANO_ACTUAL + ' no han vuelto a facturar, o lo que tienen suma cero o menos por notas de crédito (no son perdidos porque nunca tuvieron contrato). ' +
+    (Q.some(q => q[4]) ? '* Trimestre parcial: llega hasta ' + MES_CORTE_NOMBRE + ', sin comparación. ' : '') +
+    'Respeta el filtro de tipo de cliente. Clic en una fila para ver sus clientes.</p>';
+  const lbl = document.getElementById('pf-trim-lbl');
+  if (lbl) lbl.textContent = fmtMM(t26) + ' ' + per + ' ' + ANO_ACTUAL + ' · ' + fmtMM(t25) + ' ' + anios[iP] + ' (año)';
 }

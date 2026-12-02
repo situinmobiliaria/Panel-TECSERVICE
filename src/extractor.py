@@ -6610,6 +6610,35 @@ def _clave_cli(nombre):
          if len(w) > 1 and w not in _CLAVE_CON and w not in _CLAVE_RAZ]
     return " ".join(sorted(set(t))) if t else n
 
+def build_fact_mes_cli(bbdd, panel_fact):
+    """Facturación mensual por cliente de ANO-1 y ANO (base de servicio de la
+    BBDD, la de «Ingresos Totales»; el año en curso hasta el mes de corte),
+    para la gráfica trimestral por tipo de cliente del Panel Facturación.
+    Cada nombre de la BBDD se lleva al cliente de panel_fact que le
+    corresponde (nombre normalizado o clave de palabras), así la hoja lo
+    clasifica igual que en «Facturación por Tipo de Cliente»."""
+    mens = bbdd.get("mensual_cli_anio", {})
+    tipo_map = bbdd.get("tipo_cli_map", {})
+    idx, por_clave = {}, {}
+    for e in panel_fact:
+        for nm in (e.get("cliente"), e.get("nombre_analisis")):
+            if nm:
+                idx.setdefault(_norm_cli(nm), e["cliente"])
+        k = _clave_cli(e["cliente"])
+        por_clave[k] = e["cliente"] if k not in por_clave else None   # None = ambigua
+    anios = [ANO - 1, ANO]
+    cli = {}
+    for i, y in enumerate(anios):
+        for nom, arr in mens.get(y, {}).items():
+            dest = idx.get(_norm_cli(nom)) or por_clave.get(_clave_cli(nom)) or str(nom).strip()
+            r = cli.setdefault(dest, {"t": safe_str(tipo_map.get(nom, "")) or "Privado",
+                                      "m": [[0] * 12 for _ in anios]})
+            for m in range(12):
+                r["m"][i][m] += round(arr[m])
+    tot = {str(y): sum(sum(r["m"][i]) for r in cli.values()) for i, y in enumerate(anios)}
+    print("       FACT TRIM CLI: " + " | ".join(f"{y} MM${v/1e6:,.1f}" for y, v in tot.items()))
+    return {"anios": anios, "cli": cli}
+
 
 def build_nuevos_cli(bbdd, contratos, panel):
     """Clientes nuevos por año, con una sola regla para todo el panel
@@ -7441,6 +7470,7 @@ def main():
     panel_raw = corregir_estado_relacion(panel_raw, contratos)
     app_data = build_app_data(contratos, panel_raw, bbdd, visitas, satisf, mes_corte, analisis_fac, base_instalada, mapa_data=mapa_data, gd_costo=gd_costo)
     app_data["nuevos_cli"] = build_nuevos_cli(bbdd, contratos, app_data["panel"])
+    app_data["fact_mes_cli"] = build_fact_mes_cli(bbdd, app_data["panel_fact"])
     app_data["ratios2"] = ratios2
     app_data["resumen_programas"] = resumen_programas
     app_data["inv_ts"] = inv_ts
