@@ -36,9 +36,12 @@
 
 // ─── SNAPSHOT DEL MES ─────────────────────────────────────────
 (function renderSnapshotMes(){
-  const nNuevos=DATA.filter(d=>d.tipo==='Comercial'&&d.es_nuevo&&d.dias_inicio_cli>=0&&d.dias_inicio_cli<=90).length;
+  // Clientes nuevos del año: facturan este año y no el anterior (regla única, ver hoja_nuevos.js)
+  const _nc=(window.APP_DATA&&APP_DATA.nuevos_cli)||{anios:[]};
+  const _ncA=_nc.anios.length?_nc.anios[_nc.anios.length-1]:ANO_ACTUAL;
+  const nNuevos=((_nc.por_anio||{})[String(_ncA)]||{clientes:[]}).clientes.length;
   const snapNuevos=document.getElementById('rs-snap-nuevos');if(snapNuevos)snapNuevos.textContent=nNuevos;
-  const snapNuevosSub=document.getElementById('rs-snap-nuevos-sub');if(snapNuevosSub)snapNuevosSub.textContent='contratos comerciales nuevos (últ. 90d)';
+  const snapNuevosSub=document.getElementById('rs-snap-nuevos-sub');if(snapNuevosSub)snapNuevosSub.textContent='clientes nuevos '+_ncA+' (sin facturación '+(_ncA-1)+')';
 
   const venc30=DATA.filter(d=>d.dias_vence>=0&&d.dias_vence<=30).length;
   const snapV30=document.getElementById('rs-snap-venc30');if(snapV30)snapV30.textContent=venc30;

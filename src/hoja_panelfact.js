@@ -835,9 +835,9 @@ function _pfRenderMargenNeto(filasFiltradas, todos, totGeneral){
 //     tuvieron uno y ya no; «Facturación spot», las otras facturaciones de todos.
 //   · Perdidos: facturaron en 2025 y nada en 2026. Su columna 2025 es la
 //     facturación anual que se dejó de percibir.
-//   · Nuevos: facturan por primera vez en 2026 sin contrato (sin facturación
-//     2024–2025 ni contrato anterior); los que ya firmaron uno van en Con
-//     contrato. Todo lo suyo es otras facturaciones.
+//   · Nuevos: regla única del panel (hoja_nuevos.js): facturan en el año y
+//     no facturaron el año anterior, sin contrato vigente en el año; los que
+//     firmaron uno van en Con contrato. Todo lo suyo es otras facturaciones.
 //
 // El universo es el mismo de la hoja (panel_fact), así que la facturación
 // 2026 cuadra con el KPI «Real a la fecha» y con «Facturación a la Fecha».
@@ -917,16 +917,17 @@ function _pcClientes(){
       hist: _pcPerdidoVG(m.n) });
   });
 
+  // Clientes nuevos del año (APP_DATA.nuevos_cli), por nombre o por clave
+  const _nv = new Set();
+  (typeof nuevosClientesAnio === 'function' ? nuevosClientesAnio() : []).forEach(c => {
+    [c.cliente, c.nombre_bbdd].forEach(x => { if (x) { _nv.add(norm(x)); _nv.add('#' + _pcClave(x)); } });
+  });
+  const esNuevo = n => _nv.has(norm(n)) || _nv.has('#' + _pcClave(n));
+
   out.forEach(d => {
     // ¿Facturó en 2025? Cuenta cualquier fuente (BASE MAPA, FACTURACION, BBDD).
     const hubo25 = (d.m25 || 0) > 0 || d.r25 > 0;
-    // ¿Tuvo relación antes de 2026? Cualquier rastro descarta que sea nuevo:
-    // facturación 2024–2025 en BBDD, contratos facturados esos años, o un
-    // contrato que figura como renovado o perdido (hubo uno anterior).
     const p = d.p || {};
-    const antes = hubo25 || d.r24 > 0 || (p.real_ytd_2025 || 0) > 0 || (p.real_ytd_2024 || 0) > 0 ||
-      (p.contr_2025 || 0) > 0 || (p.contr_2024 || 0) > 0 || !!(d.f && (d.f.c25 || 0) > 0) ||
-      p.estado_relacion === 'Renovado' || p.estado_relacion === 'Perdido';
     // Monto 2025: sólo BASE MAPA, que suma lo mismo que el año completo de
     // BBDD. Las otras fuentes traen a clientes que BASE MAPA ya tiene con otro
     // nombre y, sumadas, lo contarían dos veces; sólo se usan para un perdido
@@ -934,9 +935,9 @@ function _pcClientes(){
     d.r25 = d.m25 != null ? d.m25 : (!d.real ? d.r25 : 0);
     // Un cliente nuevo que ya firmó contrato es cliente con contrato: su parte
     // de contrato va con los contratos activos. «Nuevos» son los que facturan
-    // por primera vez sin contrato, así que toda su facturación es otras facturaciones.
+    // este año y no el anterior, sin contrato: toda su facturación es otras facturaciones.
     if (d.vig.length) d.cat = d.vig.every(c => c.tipo === 'Garantia') ? 'gar' : 'act';
-    else if (d.real > 0 && !antes) d.cat = 'nuevo';
+    else if (d.real > 0 && !hubo25 && esNuevo(d.n)) d.cat = 'nuevo';
     // Perdido: tuvo contrato, ya terminó y no ha facturado nada en 2026 en ninguna
     // fuente (la hoja FACTURACION puede traer cobros que la base de ingresos no).
     else if (!d.real) d.cat = (d.hist && !((p.real_ytd || 0) > 0) && !(d.f && (d.f.t26 || 0) > 0)) ? 'perd' : null;
@@ -986,7 +987,7 @@ function _pfRenderComposicion(){
     fila_('spots', 'Facturación Spot Clientes sin Contrato', spot(sinC).length, sinC, sP, s25, 1, 's'),
     [ 'perd', 'Perdidos (Sin Facturación Actual)', de('perd').length, 0, suma(de('perd'), r25), 1,
       de('perd').map(d => [d.n, 0, d.r25]), null ],
-    fila_('nuevo', 'Nuevos (Facturación por Primera Vez)', nue.length, nue, real, r25, 0, 's'),
+    fila_('nuevo', 'Nuevos (Sin Facturación ' + (ANO_ACTUAL - 1) + ')', nue.length, nue, real, r25, 0, 's'),
   ];
   const totC = F.filter(r => r[7] === 'c').reduce((s, r) => s + r[3], 0);
   const totS = F.filter(r => r[7] === 's').reduce((s, r) => s + r[3], 0);
@@ -1057,7 +1058,8 @@ function _pfRenderComposicion(){
     'Las otras facturaciones de un cliente salen negativas cuando lo devengado de su contrato supera lo que facturó; el # de esas ' +
     'filas cuenta sólo a los que tienen otras facturaciones positivas. <strong>Perdidos</strong>: clientes que tuvieron contrato, cuyo plazo terminó sin renovarse y que no han facturado nada en ' +
     ANO_ACTUAL + '; su columna ' + (ANO_ACTUAL - 1) + ' es la facturación anual perdida. <strong>Nuevos</strong>: ' +
-    'facturan por primera vez en ' + ANO_ACTUAL + ', sin contrato (los que ya firmaron uno están en Con contrato). La facturación ' +
+    'facturan en ' + ANO_ACTUAL + ' y no facturaron en ' + (ANO_ACTUAL - 1) + ', sin contrato (los que ya firmaron uno están en Con contrato); ' +
+    'es la misma lista de la hoja Nuevos Clientes. La facturación ' +
     (ANO_ACTUAL - 1) + ' es de BASE MAPA (año completo), que suma lo mismo que el año completo de la BBDD. Respeta el filtro de ' +
     'tipo de cliente. Clic en una fila para ver sus clientes.</p>';
   const lbl = document.getElementById('pf-comp-lbl');

@@ -385,9 +385,9 @@ def read_contratos(wb):
         print(f"       ADVERTENCIA: {duplicados} contrato(s) duplicado(s) eliminado(s) de CONTRATOS TODOS")
     contratos_final = list(seen.values())
 
-    # "es_nuevo" no debe depender sólo de la fecha de inicio del contrato: si
-    # el cliente ya tenía OTRO contrato (cualquier estado) antes de éste, no es
-    # un cliente nuevo, es una renovación/continuación bajo otro N° de contrato.
+    # Marca provisoria: build_nuevos_cli() la reemplaza con la regla por
+    # facturación (contrato del año en curso de un cliente que no facturó el
+    # año anterior). Ésta sólo queda si no se puede leer la BBDD.
     primer_inicio_cliente = {}
     for c in contratos_final:
         cli = c["cliente"]
@@ -636,6 +636,21 @@ def read_bbdd(xlsx_path):
         df_ytd_base[(df_ytd_base[c_ano] == ANO) & (df_ytd_base[c_mes] <= mes_corte)][c_monto].sum()
     )
 
+    # Facturación anual por cliente, con la misma base de servicio, para los
+    # clientes nuevos por año: nuevo del año X = facturó en X y nada en X−1
+    # (ver build_nuevos_cli). El año en curso llega hasta el mes de corte.
+    anual_cli, mensual_cli_anio = {}, {}
+    for _y in (ANO - 2, ANO - 1, ANO):
+        _s = df_ytd_base[df_ytd_base[c_ano] == _y]
+        if _y == ANO:
+            _s = _s[_s[c_mes] <= mes_corte]
+        anual_cli[_y] = {k: float(v) for k, v in _s.groupby(c_cliente)[c_monto].sum().items()}
+        _m = {}
+        for (_k, _mes), _v in _s.groupby([c_cliente, c_mes])[c_monto].sum().items():
+            if 1 <= int(_mes) <= 12:
+                _m.setdefault(_k, [0.0] * 12)[int(_mes) - 1] = float(_v)
+        mensual_cli_anio[_y] = _m
+
     # YTD contratos 2024/2025: Vendedor (col T) empieza con "ST"
     c_vendedor = cols[19]
     df_ytd_base = df_ytd_base.copy()
@@ -684,6 +699,8 @@ def read_bbdd(xlsx_path):
         "ytd_contr_2025":        ytd_contr_2025,
         "mes_corte":             mes_corte,
         "mensual_por_cliente":   mensual_por_cliente,
+        "anual_cli":             anual_cli,
+        "mensual_cli_anio":      mensual_cli_anio,
     }
 
 
@@ -6562,6 +6579,162 @@ def compute_desglose_ingresos(contratos, panel_raw, bbdd, contr_real_monthly, fa
 # ══════════════════════════════════════════════════════════════════════════════
 # 7. ENSAMBLAR APP_DATA
 # ══════════════════════════════════════════════════════════════════════════════
+# Mismo cliente escrito distinto entre años (nombre de un año → nombre del
+# otro). Es la lista PC_ALIAS de hoja_panelfact.js, revisada a mano.
+_CLI_ALIAS = {
+    "HOSPITAL CLINICO GRAL. DR. RAUL YAZIGI": "HOSPITAL CLINICO DE LA FUERZA AEREA FACH GRAL DR RAUL YAZIGI JAUREGUI",
+    "CENTRO OFTALMOLOGICO DR EDGARDO CARRENO SPA": "CENTRO OFTALMOLOGICO DR. E. CARRENO SPA",
+    "HOSPITAL ORIENTE DR LUIS TISNE BROUSSE": "HOSPITAL DR. LUIS TISNE B.",
+    "SERVICIO DE SALUD ARICA HOSP DR JUAN NOE CREVANI": "HOSPITAL REGIONAL DE ARICA DR. JUAN NOE CREVANI",
+    "CLINICA REGIONAL LA PORTADA DE ANTOFAGASTA S.A": "CLINICA PORTADA DE ANTOFAGASTA STA",
+    "INMOBILIARIA SANATORIO ALEMAN SPA": "CLINICA SANATORIO ALEMAN S.A",
+    "SERVICIOS MEDICOS VESPUCIO LTDA.": "CLINICA VESPUCIO SPA",
+    "CLINICA MEDS LA DEHESA SPA": "CLINICA MEDS LTDA",
+}
+_CLAVE_CON = {"DE", "DEL", "LA", "LAS", "LOS", "EL", "Y", "E", "AL", "EN"}
+_CLAVE_RAZ = {"SPA", "LTDA", "LIMITADA", "EIRL", "CIA", "COMPANIA", "SA", "SAC", "STA",
+              "DR", "DRA", "DOCTOR", "DOCTORA", "ILUSTRE", "REGIONAL"}
+# Empresas del grupo: lo que se les factura no es un cliente nuevo.
+_CLI_INTERNOS = ("GEMCO", "TECSERVICE")
+
+
+def _clave_cli(nombre):
+    """Clave para reconocer al mismo cliente con distinta grafía: palabras
+    sin tildes, sin puntuación ni razón social, ordenadas (como _pcClave del
+    Panel Facturación), pasando antes por _CLI_ALIAS."""
+    n = _norm_cli(nombre)
+    n = _norm_cli(next((b for a, b in _CLI_ALIAS.items() if _norm_cli(a) == n), n))
+    n = re.sub(r"\bS\.?\s*P\.?\s*A\.?(?=\s|$)", " SPA ", n)
+    n = re.sub(r"\bS\.\s*A\.?(?=\s|$)", " SA ", n)
+    t = [w for w in re.sub(r"[^A-Z0-9Ñ ]+", " ", n).split()
+         if len(w) > 1 and w not in _CLAVE_CON and w not in _CLAVE_RAZ]
+    return " ".join(sorted(set(t))) if t else n
+
+
+def build_nuevos_cli(bbdd, contratos, panel):
+    """Clientes nuevos por año, con una sola regla para todo el panel
+    (definida el 02-12-2026):
+
+      nuevo del año X = facturó en X y no facturó nada en X−1
+      (nuevos 2025: facturan en 2025 y no en 2024; nuevos 2026: facturan en
+      2026 y no en 2025).
+
+    «Facturó» es la base de servicio de la BBDD (empresa TS, tipo Factura,
+    catálogos Servicio Técnico/REAS/Trazabilidad), la misma de «Ingresos
+    Totales». El año en curso llega hasta el mes de corte.
+
+    El cliente nuevo que tuvo un contrato vigente en algún momento del año X
+    (CONTRATOS TODOS) se cuenta con los contratos, no como nuevo: queda en
+    «con_contrato». Sus contratos que empiezan en X son los que llevan la
+    marca es_nuevo (NC_DATA). Modifica `contratos` en el lugar."""
+    anual   = bbdd.get("anual_cli", {})
+    mensual = bbdd.get("mensual_cli_anio", {})
+    tipo_map = bbdd.get("tipo_cli_map", {})
+    _n = _clave_cli
+
+    # Nombre de facturación (BBDD) ↔ nombre de contrato (hoja FACTURACION)
+    pan_por_bbdd = {}
+    for e in panel:
+        for k in (e.get("nombre_analisis"), e.get("cliente")):
+            if k:
+                pan_por_bbdd.setdefault(_n(k), e)
+
+    def _nombres(cli_bbdd):
+        ks = {_n(cli_bbdd)}
+        pe = pan_por_bbdd.get(_n(cli_bbdd))
+        if pe:
+            ks.add(_n(pe["cliente"]))
+            if pe.get("nombre_analisis"):
+                ks.add(_n(pe["nombre_analisis"]))
+        return ks, pe
+
+    # Facturación por año con nombre normalizado (un cliente puede venir con
+    # dos grafías en la BBDD; se suman).
+    fact_n = {}
+    for y, d in anual.items():
+        acc = defaultdict(float)
+        for k, v in d.items():
+            acc[_n(k)] += v
+        fact_n[y] = acc
+
+    def _facturo(ks, y):
+        return sum(fact_n.get(y, {}).get(k, 0) for k in ks) > 0
+
+    # Contratos por nombre (cualquier estado) y años en que estuvieron vigentes
+    ctr_por_cli = defaultdict(list)
+    for c in contratos:
+        ctr_por_cli[_n(c["cliente"])].append(c)
+    # Nombre de contrato → nombres de facturación, vía la hoja FACTURACION
+    bbdd_por_ctr = defaultdict(set)
+    for e in panel:
+        if e.get("nombre_analisis"):
+            bbdd_por_ctr[_n(e["cliente"])].add(_n(e["nombre_analisis"]))
+
+    def _ctr_en(ks, y):
+        ini, fin = f"{y}-01-01", f"{y}-12-31"
+        return [c for k in ks for c in ctr_por_cli.get(k, [])
+                if c["inicio"] <= fin and c["fin"] >= ini]
+
+    out = {"anios": [], "por_anio": {}, "mes_corte": bbdd.get("mes_corte"),
+           "regla": "Nuevo del año X: facturó en X y no facturó en X−1 "
+                    "(base de servicio de la BBDD). Si tuvo contrato vigente "
+                    "en X se cuenta con los contratos."}
+    for y in (ANO - 1, ANO):
+        if y not in anual or (y - 1) not in anual:
+            continue
+        total = sum(v for v in anual[y].values() if v > 0)
+        vistos, nuevos, con_ctr = set(), [], []
+        for cli_bbdd, monto in sorted(anual[y].items(), key=lambda kv: -kv[1]):
+            ks, pe = _nombres(cli_bbdd)
+            clave = _n(cli_bbdd)
+            if (clave in vistos or not _facturo(ks, y) or _facturo(ks, y - 1)
+                    or _norm_cli(cli_bbdd).startswith(_CLI_INTERNOS)):
+                continue
+            vistos.add(clave)
+            fact = sum(fact_n[y].get(k, 0) for k in ks)
+            # Meses del cliente sumando todas sus grafías
+            mes = [0.0] * 12
+            for k2, arr in mensual.get(y, {}).items():
+                if _n(k2) in ks:
+                    mes = [u + v for u, v in zip(mes, arr)]
+            primer = next((i + 1 for i, v in enumerate(mes) if v > 0), None)
+            e = {
+                "cliente":  pe["cliente"] if pe else str(cli_bbdd).strip(),
+                "nombre_bbdd": str(cli_bbdd).strip(),
+                "tipo_cli": (pe.get("tipo_cli") if pe else None)
+                            or safe_str(tipo_map.get(cli_bbdd, "")) or "Sin clasificar",
+                "fact":     round(fact),
+                "fact_ant2": round(sum(fact_n.get(y - 2, {}).get(k, 0) for k in ks)),
+                "primer_mes": primer,
+                "meses":    sum(1 for v in mes if v > 0),
+                "mensual":  [round(v) for v in mes],
+            }
+            cs = _ctr_en(ks, y)
+            if cs:
+                c0 = min(cs, key=lambda c: c["inicio"])
+                e["contrato"] = {"n": c0["n"], "tipo": c0["tipo"], "inicio_fmt": c0["inicio_fmt"],
+                                 "fin_fmt": c0["fin_fmt"], "estado": c0["estado"]}
+                con_ctr.append(e)
+            else:
+                nuevos.append(e)
+        out["anios"].append(y)
+        out["por_anio"][str(y)] = {
+            "clientes": nuevos, "con_contrato": con_ctr, "total_anio": round(total),
+            "fact": round(sum(e["fact"] for e in nuevos)),
+            "fact_con_contrato": round(sum(e["fact"] for e in con_ctr)),
+        }
+        print(f"       NUEVOS {y} (facturan {y} y no {y-1}): {len(nuevos)} clientes · "
+              f"MM${sum(e['fact'] for e in nuevos)/1e6:,.1f} | {len(con_ctr)} más con contrato "
+              f"(se cuentan con contratos)")
+
+    # Marca de contrato nuevo: empieza en el año en curso y su cliente no
+    # facturó el año anterior (es el contrato de un cliente nuevo).
+    for c in contratos:
+        ks = {_n(c["cliente"])} | bbdd_por_ctr.get(_n(c["cliente"]), set())
+        c["es_nuevo"] = c["inicio"][:4] == str(ANO) and not _facturo(ks, ANO - 1)
+    return out
+
+
 def build_app_data(contratos, panel_raw, bbdd, visitas, satisf, mes_corte, analisis_fac=None, base_instalada=None, mapa_data=None, gd_costo=None):
 
     # Lookups from CONTRATOS
@@ -6933,7 +7106,7 @@ def build_data_arrays(contratos, panel_raw):
         d["estado_relacion"] = panel_rel_map.get(c["cliente"], "Nuevo")
         data.append(d)
 
-    # NC_DATA: new active contracts (started ≤90 days ago), all types
+    # NC_DATA: contratos activos de clientes nuevos (ver build_nuevos_cli)
     nc_data = [d for d in data if d["es_nuevo"]]
 
     # PERDIDOS_VG: clients marked as no_continuo with no active contract
@@ -7267,6 +7440,7 @@ def main():
     # derivar APP_DATA.panel y DATA, para que ambas fuentes coincidan.
     panel_raw = corregir_estado_relacion(panel_raw, contratos)
     app_data = build_app_data(contratos, panel_raw, bbdd, visitas, satisf, mes_corte, analisis_fac, base_instalada, mapa_data=mapa_data, gd_costo=gd_costo)
+    app_data["nuevos_cli"] = build_nuevos_cli(bbdd, contratos, app_data["panel"])
     app_data["ratios2"] = ratios2
     app_data["resumen_programas"] = resumen_programas
     app_data["inv_ts"] = inv_ts

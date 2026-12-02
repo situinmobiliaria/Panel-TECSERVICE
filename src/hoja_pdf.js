@@ -58,18 +58,19 @@ async function generarPDF() {
     { id:'view-nuevos',       nav:'nuevos',       lab:'Nuevos Clientes y Contratos',
       charts:['cRel','cRelCoord'],
       kpis:()=>{
-        const nuevos=DATA.filter(d=>d.tipo==='Comercial'&&d.es_nuevo&&d.dias_inicio_cli>=0&&d.dias_inicio_cli<=90);
+        const nuevos=nuevosClientesAnio();
         const perdidos=(APP_DATA.panel||[]).filter(p=>p.estado_relacion==='Perdido');
         return[
-          {l:'Nuevos (últ. 90d)',v:nuevos.length,c:'#28D2C3'},
+          {l:'Clientes Nuevos '+((APP_DATA.nuevos_cli||{anios:[]}).anios.slice(-1)[0]||''),v:nuevos.length,c:'#28D2C3'},
           {l:'Clientes Perdidos',v:perdidos.length,c:'#C00000'},
           {l:'Clientes Panel',v:APP_DATA.panel.length,c:'#002D73'},
           {l:'% Renovación',v:APP_DATA.panel.length>0?((APP_DATA.panel.length-perdidos.length)/APP_DATA.panel.length*100).toFixed(0)+'%':'—',c:'#00832F'},
         ];
       },
       txt:()=>{
-        const n=DATA.filter(d=>d.tipo==='Comercial'&&d.es_nuevo&&d.dias_inicio_cli>=0&&d.dias_inicio_cli<=90).length;
-        return`${n} nuevos contratos comerciales iniciados en los últimos 90 días. Estado relación por cliente vs año anterior.`;
+        const a=(APP_DATA.nuevos_cli||{anios:[]}).anios.slice(-1)[0]||ANO_ACTUAL;
+        const nv=nuevosClientesAnio(a), f=nv.reduce((s,c)=>s+c.fact,0);
+        return`${nv.length} clientes nuevos en ${a} (facturaron en ${a} y no en ${a-1}), con facturación de ${fmtMM(f)}. Estado relación por cliente vs año anterior.`;
       }
     },
     { id:'view-vencimientos', nav:'vencimientos', lab:'Vencimientos de Contratos',
