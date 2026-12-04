@@ -650,6 +650,11 @@ def read_bbdd(xlsx_path):
             if 1 <= int(_mes) <= 12:
                 _m.setdefault(_k, [0.0] * 12)[int(_mes) - 1] = float(_v)
         mensual_cli_anio[_y] = _m
+    # Fecha de la última factura del año en curso (col N «Fecha»): hasta dónde
+    # llegan los datos del mes de corte.
+    _f = pd.to_datetime(df_ytd_base[(df_ytd_base[c_ano] == ANO) & (df_ytd_base[c_mes] <= mes_corte)][cols[13]],
+                        errors="coerce").max()
+    fecha_ult_fact = _f.date().isoformat() if pd.notna(_f) else ""
 
     # YTD contratos 2024/2025: Vendedor (col T) empieza con "ST"
     c_vendedor = cols[19]
@@ -701,6 +706,7 @@ def read_bbdd(xlsx_path):
         "mensual_por_cliente":   mensual_por_cliente,
         "anual_cli":             anual_cli,
         "mensual_cli_anio":      mensual_cli_anio,
+        "fecha_ult_fact":        fecha_ult_fact,
     }
 
 
@@ -6610,34 +6616,115 @@ def _clave_cli(nombre):
          if len(w) > 1 and w not in _CLAVE_CON and w not in _CLAVE_RAZ]
     return " ".join(sorted(set(t))) if t else n
 
-def build_fact_mes_cli(bbdd, panel_fact):
-    """Facturación mensual por cliente de ANO-1 y ANO (base de servicio de la
-    BBDD, la de «Ingresos Totales»; el año en curso hasta el mes de corte),
-    para la gráfica trimestral por tipo de cliente del Panel Facturación.
-    Cada nombre de la BBDD se lleva al cliente de panel_fact que le
-    corresponde (nombre normalizado o clave de palabras), así la hoja lo
-    clasifica igual que en «Facturación por Tipo de Cliente»."""
-    mens = bbdd.get("mensual_cli_anio", {})
-    tipo_map = bbdd.get("tipo_cli_map", {})
-    idx, por_clave = {}, {}
-    for e in panel_fact:
-        for nm in (e.get("cliente"), e.get("nombre_analisis")):
-            if nm:
-                idx.setdefault(_norm_cli(nm), e["cliente"])
-        k = _clave_cli(e["cliente"])
-        por_clave[k] = e["cliente"] if k not in por_clave else None   # None = ambigua
+def _vigente_mes(ini, fin, y, m):
+    """¿El período [ini, fin] (fechas ISO) toca algún día del mes y/m?"""
+    a = date(y, m, 1).isoformat()
+    b = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)).isoformat()
+    return bool(ini) and bool(fin) and ini <= b and fin >= a
+
+
+def read_valoriz_garantias(wb):
+    """Hoja «Valorizacion Garantías»: por garantía, número, cliente, fechas de
+    inicio y fin y Mantenimiento Anual Asociado (lo que vale al año)."""
+    ws = next((wb[n] for n in wb.sheetnames if "VALORIZACION GARANT" in _norm_cli(n)), None)
+    if ws is None:
+        print("       ADVERTENCIA: no se encontró la hoja «Valorizacion Garantías»")
+        return []
+    filas = ws.iter_rows(values_only=True)
+    cab = [_norm_cli(safe_str(x)) for x in next(filas)]
+    def col(*claves):
+        return next((i for i, h in enumerate(cab) if all(k in h for k in claves)), None)
+    i_n, i_cli, i_es = col("NUMERO", "CONTRATO"), col("NOMBRE", "CLIENTE"), col("GARANTIA")
+    i_ini, i_fin, i_val = col("FECHA", "INICIO"), col("FECHA", "FINAL"), col("MANTENIMIENTO", "ANUAL")
+    if None in (i_cli, i_ini, i_fin, i_val):
+        print(f"       ADVERTENCIA: columnas no reconocidas en Valorizacion Garantías: {cab[:16]}")
+        return []
+    out, vacias = [], 0
+    for r in filas:
+        if not r or all(x is None for x in r[:14]):
+            vacias += 1
+            if vacias > 20:
+                break
+            continue
+        vacias = 0
+        if i_es is not None and safe_str(r[i_es]).upper() not in ("TRUE", "VERDADERO", "1", "SI", "SÍ"):
+            continue
+        ini, fin, anual = parse_date(r[i_ini]), parse_date(r[i_fin]), to_float(r[i_val])
+        if ini and fin and anual > 0:
+            out.append({"n": safe_str(r[i_n]) if i_n is not None else "", "cli": safe_str(r[i_cli]),
+                        "ini": ini.isoformat(), "fin": fin.isoformat(), "anual": anual})
+    print(f"       Valorizacion Garantías: {len(out)} garantías | MM${sum(g['anual'] for g in out)/1e6:,.1f} al año")
+    return out
+
+
+def build_fact_naturaleza(gar_rows, bbdd, contratos, mes_corte):
+    """Facturación mensual de ANO-1 y ANO separada por su naturaleza, para la
+    gráfica trimestral del Panel Facturación (pedido del 02-12-2026):
+      · Contrato: la cuota de cada contrato comercial en los meses en que
+        factura (meses marcados en CONTRATOS TODOS) y está vigente; la misma
+        regla de F. Contratos de «Facturación a la Fecha».
+      · Garantía: la valorización de cada garantía de la hoja «Valorizacion
+        Garantías»: su Mantenimiento Anual Asociado / 12 en cada mes vigente.
+      · Spot: el resto de lo facturado en el mes (base de servicio de la
+        BBDD, la de «Ingresos Totales»), así las tres suman la facturación.
+    El año en curso llega al mes de corte."""
     anios = [ANO - 1, ANO]
-    cli = {}
-    for i, y in enumerate(anios):
-        for nom, arr in mens.get(y, {}).items():
-            dest = idx.get(_norm_cli(nom)) or por_clave.get(_clave_cli(nom)) or str(nom).strip()
-            r = cli.setdefault(dest, {"t": safe_str(tipo_map.get(nom, "")) or "Privado",
-                                      "m": [[0] * 12 for _ in anios]})
+    hasta = {ANO - 1: 12, ANO: mes_corte}
+    # El mes de corte se valoriza sólo hasta la fecha de la última factura
+    # (pedido del 02-12-2026): si los datos llegan al 26 de noviembre, la cuota
+    # de contrato y la valorización de garantía de noviembre van por 26/30.
+    fu = bbdd.get("fecha_ult_fact") or ""
+    prop = 1.0
+    if fu[:7] == f"{ANO}-{mes_corte:02d}":
+        _dias = (date(ANO + (mes_corte == 12), mes_corte % 12 + 1, 1) - date(ANO, mes_corte, 1)).days
+        prop = min(1.0, int(fu[8:10]) / _dias)
+    fac = lambda y, m: prop if (y == ANO and m == mes_corte - 1) else 1.0
+
+    # Facturación total por mes (misma base de «Ingresos Totales»)
+    mens = bbdd.get("mensual_cli_anio", {})
+    total = {}
+    for y in anios:
+        t = [0.0] * 12
+        for arr in mens.get(y, {}).values():
             for m in range(12):
-                r["m"][i][m] += round(arr[m])
-    tot = {str(y): sum(sum(r["m"][i]) for r in cli.values()) for i, y in enumerate(anios)}
-    print("       FACT TRIM CLI: " + " | ".join(f"{y} MM${v/1e6:,.1f}" for y, v in tot.items()))
-    return {"anios": anios, "cli": cli}
+                t[m] += arr[m]
+        total[y] = [round(v) if m < hasta[y] else 0 for m, v in enumerate(t)]
+
+    # Contratos comerciales
+    det_c = []
+    for c in contratos:
+        if c["tipo"] != "Comercial" or not c.get("val_mes"):
+            continue
+        ms = {y: [round(c["val_mes"] * fac(y, m)) if (m < hasta[y] and c["fact_flags"][m] and
+                                          _vigente_mes(c["inicio"], c["fin"], y, m + 1)) else 0
+                  for m in range(12)] for y in anios}
+        if any(any(v) for v in ms.values()):
+            det_c.append({"n": c["n"], "cli": c["cliente"], "ini": c["inicio_fmt"], "fin": c["fin_fmt"],
+                          "m": [ms[y] for y in anios]})
+
+    # Garantías valorizadas (filas leídas con read_valoriz_garantias)
+    det_g = []
+    for g in gar_rows:
+        ms = [[round(g["anual"] / 12 * fac(y, m)) if (m < hasta[y] and _vigente_mes(g["ini"], g["fin"], y, m + 1)) else 0
+               for m in range(12)] for y in anios]
+        if any(any(v) for v in ms):
+            det_g.append({"n": g["n"], "cli": g["cli"],
+                          "ini": "/".join(reversed(g["ini"].split("-"))), "fin": "/".join(reversed(g["fin"].split("-"))),
+                          "m": ms})
+
+    suma = lambda det, i: [sum(d["m"][i][m] for d in det) for m in range(12)]
+    res = {"anios": anios, "mes_corte": mes_corte, "fecha_datos": fu, "prop_mes_corte": round(prop, 4),
+           "total": [total[y] for y in anios],
+           "contrato": [suma(det_c, i) for i in range(len(anios))],
+           "garantia": [suma(det_g, i) for i in range(len(anios))],
+           "det_contrato": det_c, "det_garantia": det_g}
+    print(f"       NATURALEZA: datos hasta {fu or '—'} · mes de corte valorizado al {prop:.0%}")
+    for i, y in enumerate(anios):
+        t, c, g = sum(res["total"][i]), sum(res["contrato"][i]), sum(res["garantia"][i])
+        print(f"       NATURALEZA {y}: total MM${t/1e6:,.1f} = contrato MM${c/1e6:,.1f} "
+              f"+ garantía MM${g/1e6:,.1f} + spot MM${(t-c-g)/1e6:,.1f} "
+              f"({len(det_c)} contratos, {len(det_g)} garantías)")
+    return res
 
 
 def build_nuevos_cli(bbdd, contratos, panel):
@@ -7413,6 +7500,7 @@ def main():
     # Necesitamos mes_corte antes de procesar visitas; hacemos un pase rápido
     # leyendo BBDD primero (lo haremos abajo) — usamos mes=MES_CORTE provisional
     satisf = read_satisfaccion(wb)
+    gar_valoriz = read_valoriz_garantias(wb)
     wb.close()
     print(f"       Satisfaccion: {satisf['global']['n']} respuestas | NPS {satisf['nps']['nps']:+}")
 
@@ -7470,7 +7558,7 @@ def main():
     panel_raw = corregir_estado_relacion(panel_raw, contratos)
     app_data = build_app_data(contratos, panel_raw, bbdd, visitas, satisf, mes_corte, analisis_fac, base_instalada, mapa_data=mapa_data, gd_costo=gd_costo)
     app_data["nuevos_cli"] = build_nuevos_cli(bbdd, contratos, app_data["panel"])
-    app_data["fact_mes_cli"] = build_fact_mes_cli(bbdd, app_data["panel_fact"])
+    app_data["fact_naturaleza"] = build_fact_naturaleza(gar_valoriz, bbdd, contratos, mes_corte)
     app_data["ratios2"] = ratios2
     app_data["resumen_programas"] = resumen_programas
     app_data["inv_ts"] = inv_ts

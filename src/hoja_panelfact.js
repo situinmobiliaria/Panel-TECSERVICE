@@ -1081,45 +1081,36 @@ function initPanelFact(){
 }
 
 // ═══════════════════════════════════════════════════════════════
-// FACTURACIÓN TRIMESTRAL POR TIPO DE CLIENTE
-// Cada cliente va con toda su facturación (contrato y otras facturaciones) a
-// la categoría que tiene en «Facturación por Tipo de Cliente» (_pcClientes).
-// Datos: APP_DATA.fact_mes_cli (extractor.py · build_fact_mes_cli), la
-// facturación mensual de servicio de la BBDD —la misma base de «Ingresos
-// Totales»— de los dos últimos años; el año en curso llega al mes de corte.
-// Los clientes que facturaron el año anterior y no éste, sin contrato, van en
-// «Sin facturación actual», para que cada año sume su total completo.
+// FACTURACIÓN TRIMESTRAL POR NATURALEZA: SPOT, CONTRATO Y GARANTÍA
+// Proporción de cada tipo de facturación en cada trimestre (pedido del
+// 02-12-2026). Datos: APP_DATA.fact_naturaleza (extractor.py ·
+// build_fact_naturaleza), por mes de los dos últimos años:
+//   · Contrato: cuota de cada contrato comercial en sus meses de facturación
+//     mientras está vigente (la regla de F. Contratos de «Facturación a la Fecha»).
+//   · Garantía: valorización de la hoja «Valorizacion Garantías»
+//     (Mantenimiento Anual Asociado / 12 en cada mes vigente).
+//   · Spot: el resto de lo facturado en el trimestre, así las tres suman la
+//     facturación del trimestre (base de «Ingresos Totales»).
 // ═══════════════════════════════════════════════════════════════
-const PT_CAT = [
-  ['act',   'Clientes con contrato activo',   '#002D73'],
-  ['gar',   'Clientes con garantía',          '#0F5DB0'],
-  ['venc',  'Clientes con contrato vencido',  '#7DC9D6'],
-  ['spots', 'Clientes spot sin contrato',     '#F28C28'],
-  ['nuevo', 'Nuevos (sin facturación ' + (ANO_ACTUAL - 1) + ')', '#2BAE66'],
-  ['perd',  'Perdidos (sin facturación actual)', '#D9534F'],
-  ['otros', 'Sin contrato y sin facturación ' + ANO_ACTUAL, '#A0A7B8'],
+const PT_GRUPOS = [
+  ['spot',     'Spot',     '#F28C28'],
+  ['contrato', 'Contrato', '#002D73'],
+  ['garantia', 'Garantía', '#2BAE66'],
 ];
 let _ptAbierta = null, _chPfTrim = null;
 function ptToggle(k){ _ptAbierta = (_ptAbierta === k) ? null : k; _pfRenderTrimestral(); }
 
-function _ptDatos(){
-  const F = APP_DATA.fact_mes_cli;
-  if (!F || !F.cli) return null;
-  // Categorías de todos los clientes; el filtro de tipo se aplica después,
-  // para que un cliente filtrado no termine en otra categoría.
-  const tipo0 = pfTipo; pfTipo = 'todos';
-  let L; try { L = _pcClientes(); } finally { pfTipo = tipo0; }
-  const idx = {}, porCl = {};
-  L.forEach(d => {
-    idx[_mgNorm(d.n)] = d;
-    const k = _pcClave(d.n);
-    porCl[k] = porCl[k] === undefined ? d : null;
-  });
-  Object.keys(PC_ALIAS).forEach(a => { const d = idx[_mgNorm(PC_ALIAS[a])]; if (d && !idx[_mgNorm(a)]) idx[_mgNorm(a)] = d; });
+function _pfRenderTrimestral(){
+  const box = document.getElementById('pf-trim-tabla');
+  if (!box) return;
+  const F = APP_DATA.fact_naturaleza;
+  if (!F || !F.total) { box.innerHTML = '<p style="font-size:.65rem;color:var(--mut)">Sin datos de facturación por naturaleza.</p>'; return; }
+  const anios = F.anios, mc = F.mes_corte || 12;
+  const iA = anios.indexOf(ANO_ACTUAL), iP = iA - 1;
 
-  const mc = APP_DATA.mes_corte || 12;
-  const Q = [];   // [etiqueta, índice de año, mes desde (0-11), mes hasta, parcial]
-  F.anios.forEach((y, i) => {
+  // Trimestres: [etiqueta, índice de año, mes desde, mes hasta (excl.), parcial]
+  const Q = [];
+  anios.forEach((y, i) => {
     const hasta = y === ANO_ACTUAL ? mc : 12;
     for (let q = 0; q < 4; q++) {
       const m0 = q * 3; if (m0 >= hasta) break;
@@ -1127,50 +1118,33 @@ function _ptDatos(){
       Q.push(['T' + (q + 1) + ' ' + y + (parcial ? '*' : ''), i, m0, Math.min(m0 + 3, hasta), parcial]);
     }
   });
-  const G = {}; PT_CAT.forEach(c => { G[c[0]] = { q: Q.map(() => 0), cli: {} }; });
-  const iAct = F.anios.indexOf(ANO_ACTUAL);
-  Object.keys(F.cli).forEach(n => {
-    const r = F.cli[n];
-    const d = idx[_mgNorm(n)] || porCl[_pcClave(n)] || null;
-    const tipo = d ? (d.tipo || r.t) : r.t;
-    if (pfTipo !== 'todos' && tipo !== pfTipo) return;
-    const act = iAct >= 0 ? r.m[iAct].reduce((s, v) => s + v, 0) : 0;
-    const cat = d ? d.cat : (act > 0 ? 'spots' : 'otros');
-    const g = G[cat] || G.otros, nom = d ? d.n : n;
-    const v = Q.map(q => r.m[q[1]].slice(q[2], q[3]).reduce((s, x) => s + x, 0));
-    if (!v.some(x => Math.abs(x) >= 1)) return;
-    const c = g.cli[nom] = g.cli[nom] || Q.map(() => 0);
-    v.forEach((x, i) => { g.q[i] += x; c[i] += x; });
-  });
-  return { Q, G, anios: F.anios };
-}
-
-function _pfRenderTrimestral(){
-  const box = document.getElementById('pf-trim-tabla');
-  if (!box) return;
-  const D = _ptDatos();
-  if (!D) { box.innerHTML = '<p style="font-size:.65rem;color:var(--mut)">Sin datos de facturación mensual por cliente.</p>'; return; }
-  const { Q, G, anios } = D;
-  const cats = PT_CAT.filter(c => G[c[0]].q.some(v => Math.abs(v) >= 1));
-  const totQ = Q.map((_, i) => cats.reduce((s, c) => s + G[c[0]].q[i], 0));
+  const trim = arr => Q.map(q => arr[q[1]].slice(q[2], q[3]).reduce((s, v) => s + v, 0));
+  const G = { contrato: trim(F.contrato), garantia: trim(F.garantia) };
+  const totQ = trim(F.total);
+  G.spot = totQ.map((t, i) => t - G.contrato[i] - G.garantia[i]);
   const sumA = (arr, a) => Q.reduce((s, q, i) => s + (q[1] === a ? arr[i] : 0), 0);
+  const pc = (v, t) => t ? v / t * 100 : 0;
+  const pcs = (v, t) => t ? pc(v, t).toFixed(1).replace('.', ',') + '%' : '—';
   const per = 'Ene–' + MES_CORTE_NOMBRE.slice(0, 3);
+  const t25 = sumA(totQ, iP), t26 = sumA(totQ, iA);
 
-  // Gráfico: barras apiladas por trimestre
+  // Gráfico: barras 100% apiladas por trimestre
   const cv = document.getElementById('cPfTrim');
   if (cv) {
     if (_chPfTrim) _chPfTrim.destroy();
+    const minPct = Math.min(0, ...G.spot.map((v, i) => pc(v, totQ[i])));
     _chPfTrim = safeChart(cv.getContext('2d'), {
       type: 'bar',
-      data: { labels: Q.map(q => q[0]), datasets: cats.map(c => ({
-        label: c[1], data: G[c[0]].q.map(v => v / 1e6), backgroundColor: c[2], borderWidth: 0, stack: 's' })) },
+      data: { labels: Q.map(q => q[0]), datasets: PT_GRUPOS.map(([k, l, col]) => ({
+        label: l, data: G[k].map((v, i) => pc(v, totQ[i])), backgroundColor: col, borderWidth: 0, stack: 's' })) },
       options: { responsive: true, maintainAspectRatio: false,
         plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } },
           tooltip: { mode: 'index', callbacks: {
-            label: c => ` ${c.dataset.label}: MM$${fN1(c.raw)} (${totQ[c.dataIndex] ? fN1(c.raw * 1e6 / totQ[c.dataIndex] * 100) : 0}%)`,
-            footer: it => 'Total: MM$' + fN1(totQ[it[0].dataIndex] / 1e6) } } },
+            label: c => ` ${c.dataset.label}: ${fN1(c.raw)}% (MM$${fN1(G[PT_GRUPOS[c.datasetIndex][0]][c.dataIndex] / 1e6)})`,
+            footer: it => 'Facturación del trimestre: MM$' + fN1(totQ[it[0].dataIndex] / 1e6) } } },
         scales: { x: { stacked: true, grid: { display: false } },
-          y: { stacked: true, min: 0, grid: { color: '#E2E6F0' }, ticks: { callback: v => 'MM$' + fN0(v) } } } }
+          y: { stacked: true, min: Math.floor(minPct / 10) * 10, max: 100, grid: { color: '#E2E6F0' },
+               ticks: { stepSize: 20, callback: v => v + '%' } } } }
     });
   }
 
@@ -1181,63 +1155,58 @@ function _pfRenderTrimestral(){
   const num = (v, st) => '<td style="padding:.28rem .5rem;text-align:right;font-size:.62rem;font-variant-numeric:tabular-nums;white-space:nowrap;' +
     (st || '') + SEP + '">' + v + '</td>';
   const mmv = v => Math.abs(v || 0) >= 1 ? fmtMM(v) : '<span style="color:var(--mut)">—</span>';
-  const var_ = (a, b) => b > 0 ? ((a / b - 1) * 100) : null;
-  const iA = anios.indexOf(ANO_ACTUAL), iP = iA - 1;
-  const fila = (k, lbl, col, arr, nCli, ab) => {
-    const t25 = sumA(arr, iP), t26 = sumA(arr, iA);
-    let h = '<tr style="cursor:pointer;' + (ab ? 'background:var(--bg2);' : '') + '" onclick="ptToggle(\'' + k + '\')" title="Clic para ver los clientes">' +
-      '<td style="padding:.28rem .5rem;font-size:.64rem;white-space:nowrap;' + SEP + '">' +
-      '<span style="color:var(--mut);font-size:.55rem;display:inline-block;width:.8rem">' + (ab ? '▾' : '▸') + '</span>' +
-      '<span style="display:inline-block;width:.6rem;height:.6rem;border-radius:2px;background:' + col + ';margin-right:.35rem;vertical-align:-1px"></span>' +
-      lbl + ' <span style="color:var(--mut)">(' + nCli + ')</span></td>' +
-      arr.map((v, i) => num(mmv(v), Q[i][1] === iA ? 'font-weight:600;' : 'color:var(--mut);')).join('') +
-      num(mmv(t25), 'font-weight:700;color:var(--mut);') + num(mmv(t26), 'font-weight:800;') +
-      num(t26 && totQ.length ? (t26 / sumA(totQ, iA) * 100).toFixed(1).replace('.', ',') + '%' : '—', 'color:var(--mut);') + '</tr>';
-    return h;
-  };
-  const nCol = Q.length + 4;
+  const dos = (v, t, fuerte) => '<div style="font-weight:' + (fuerte ? 800 : 700) + ';' + (v < 0 ? 'color:var(--rd)' : '') + '">' + pcs(v, t) + '</div>' +
+    '<div style="font-size:.54rem;color:var(--mut);font-weight:400">' + mmv(v) + '</div>';
+  const det = { contrato: F.det_contrato || [], garantia: F.det_garantia || [] };
   let body = '';
-  cats.forEach(c => {
-    const g = G[c[0]], ab = _ptAbierta === c[0];
-    const lista = Object.keys(g.cli).map(n => [n, g.cli[n]]);
-    body += fila(c[0], c[1], c[2], g.q, lista.length, ab);
+  PT_GRUPOS.forEach(([k, lbl, col]) => {
+    const lista = det[k], ab = lista && _ptAbierta === k;
+    body += '<tr style="' + (lista ? 'cursor:pointer;' : '') + (ab ? 'background:var(--bg2);' : '') + '"' +
+      (lista ? ' onclick="ptToggle(\'' + k + '\')" title="Clic para ver el detalle"' : '') + '>' +
+      '<td style="padding:.28rem .5rem;font-size:.64rem;white-space:nowrap;' + SEP + '">' +
+      '<span style="color:var(--mut);font-size:.55rem;display:inline-block;width:.8rem">' + (lista ? (ab ? '▾' : '▸') : '') + '</span>' +
+      '<span style="display:inline-block;width:.6rem;height:.6rem;border-radius:2px;background:' + col + ';margin-right:.35rem;vertical-align:-1px"></span>' +
+      lbl + (lista ? ' <span style="color:var(--mut)">(' + lista.length + ')</span>' : '') + '</td>' +
+      G[k].map((v, i) => num(dos(v, totQ[i]), Q[i][1] === iA ? '' : 'color:var(--mut);')).join('') +
+      num(dos(sumA(G[k], iP), t25), 'color:var(--mut);') + num(dos(sumA(G[k], iA), t26, true)) + '</tr>';
     if (ab) {
-      const ord = lista.sort((a, b) => (sumA(b[1], iA) - sumA(a[1], iA)) || (sumA(b[1], iP) - sumA(a[1], iP)));
-      body += ord.map(([n, arr], i) => '<tr style="background:' + (i % 2 ? 'var(--bg)' : 'var(--bg2)') + '">' +
-        '<td style="padding:.16rem .5rem .16rem 1.6rem;font-size:.58rem;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + SEP + '" title="' + n + '">' +
-        '<span style="color:var(--mut);display:inline-block;width:1.6rem">' + (i + 1) + '</span>' + n + '</td>' +
+      const filas = lista.map(d => [d, trim(d.m)]).sort((a, b) => (sumA(b[1], iA) - sumA(a[1], iA)) || (sumA(b[1], iP) - sumA(a[1], iP)));
+      body += filas.map(([d, arr], i) => '<tr style="background:' + (i % 2 ? 'var(--bg)' : 'var(--bg2)') + '">' +
+        '<td style="padding:.16rem .5rem .16rem 1.6rem;font-size:.58rem;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + SEP + '" ' +
+        'title="' + d.cli + ' · N° ' + d.n + ' · ' + d.ini + ' → ' + d.fin + '">' +
+        '<span style="color:var(--mut);display:inline-block;width:2.4rem">' + (d.n ? '#' + d.n : '') + '</span>' + d.cli +
+        ' <span style="color:var(--mut);font-size:.52rem">' + d.ini + ' → ' + d.fin + '</span></td>' +
         arr.map(v => num(mmv(v), 'font-size:.58rem;color:var(--mut);')).join('') +
-        num(mmv(sumA(arr, iP)), 'font-size:.58rem;color:var(--mut);') + num(mmv(sumA(arr, iA)), 'font-size:.58rem;font-weight:700;') +
-        num(sumA(totQ, iA) ? (sumA(arr, iA) / sumA(totQ, iA) * 100).toFixed(1).replace('.', ',') + '%' : '—', 'font-size:.58rem;color:var(--mut);') + '</tr>'
+        num(mmv(sumA(arr, iP)), 'font-size:.58rem;color:var(--mut);') + num(mmv(sumA(arr, iA)), 'font-size:.58rem;font-weight:700;') + '</tr>'
       ).join('');
     }
   });
-  const t25 = sumA(totQ, iP), t26 = sumA(totQ, iA);
+  const tot = (v, col) => num('100%<div style="font-size:.54rem;font-weight:400;color:#B8C1D8">' + fmtMM(v) + '</div>', 'color:' + col + ';');
+  const neg = Q.filter((q, i) => G.spot[i] < 0).map(q => q[0]);
   box.innerHTML = '<table style="width:100%;border-collapse:collapse;min-width:1000px"><thead><tr>' +
-    th('TIPO DE CLIENTE', 'left') + Q.map(q => th(q[0].toUpperCase(), 'right', q[1] === iA ? 'background:#0F5DB0' : '')).join('') +
-    th('TOTAL ' + anios[iP], 'right') + th(ANO_ACTUAL + ' (' + per.toUpperCase() + ')', 'right') + th('% ' + ANO_ACTUAL, 'right') +
+    th('FACTURACIÓN', 'left') + Q.map(q => th(q[0].toUpperCase(), 'right', q[1] === iA ? 'background:#0F5DB0' : '')).join('') +
+    th('AÑO ' + anios[iP], 'right') + th(ANO_ACTUAL + ' (' + per.toUpperCase() + ')', 'right') +
     '</tr></thead><tbody>' + body +
     '<tr style="background:var(--az3);color:#fff;font-weight:800">' +
-      '<td style="padding:.34rem .5rem;font-size:.64rem;' + SEP + '">TOTAL</td>' +
-      totQ.map((v, i) => num(fmtMM(v), 'color:' + (Q[i][1] === iA ? '#FFC000' : '#B8C1D8') + ';')).join('') +
-      num(fmtMM(t25), 'color:#B8C1D8;') + num(fmtMM(t26), 'color:#FFC000;') + num('100%', 'color:#fff;') + '</tr>' +
-    '<tr><td style="padding:.28rem .5rem;font-size:.6rem;color:var(--mut);' + SEP + '">Variación vs mismo trimestre ' + anios[iP] + '</td>' +
-      Q.map((q, i) => {
-        if (q[1] !== iA) return num('');
-        const j = Q.findIndex(x => x[1] === iP && x[0].slice(0, 2) === q[0].slice(0, 2));
-        const v = j >= 0 && !q[4] ? var_(totQ[i], totQ[j]) : null;
-        return num(v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1).replace('.', ',') + '%',
-          'font-size:.58rem;color:' + (v == null ? 'var(--mut)' : v >= 0 ? 'var(--gr,#2BAE66)' : 'var(--rd)') + ';');
-      }).join('') + '<td colspan="3"></td></tr>' +
+      '<td style="padding:.34rem .5rem;font-size:.64rem;' + SEP + '">FACTURACIÓN DEL TRIMESTRE</td>' +
+      totQ.map((v, i) => tot(v, Q[i][1] === iA ? '#FFC000' : '#fff')).join('') +
+      tot(t25, '#fff') + tot(t26, '#FFC000') + '</tr>' +
     '</tbody></table>' +
     '<p style="font-size:.55rem;color:var(--mut);margin:.5rem 0 0;line-height:1.5">' +
-    'Facturación de servicio de la BBDD (Servicio Técnico, REAS y Trazabilidad; la misma base de «Ingresos Totales»), por mes de ' +
-    'factura. Cada cliente va con <strong>toda su facturación</strong> —contrato y otras facturaciones— a la categoría que tiene hoy en ' +
-    '«Facturación por Tipo de Cliente»; por eso los trimestres de ' + anios[iP] + ' muestran cuánto facturaban entonces los clientes ' +
-    'que hoy están en cada categoría. <strong>Sin contrato y sin facturación ' + ANO_ACTUAL + '</strong>: facturaron en ' + anios[iP] +
-    ', no tuvieron contrato y en ' + ANO_ACTUAL + ' no han vuelto a facturar, o lo que tienen suma cero o menos por notas de crédito (no son perdidos porque nunca tuvieron contrato). ' +
-    (Q.some(q => q[4]) ? '* Trimestre parcial: llega hasta ' + MES_CORTE_NOMBRE + ', sin comparación. ' : '') +
-    'Respeta el filtro de tipo de cliente. Clic en una fila para ver sus clientes.</p>';
+    'Proporción de cada tipo de facturación en el trimestre; bajo el porcentaje va el monto. Las tres suman la facturación del ' +
+    'trimestre (servicio de la BBDD: Servicio Técnico, REAS y Trazabilidad; la misma base de «Ingresos Totales»). ' +
+    '<strong>Contrato</strong>: la cuota de cada contrato comercial en sus meses de facturación mientras está vigente (hoja ' +
+    'CONTRATOS TODOS; la misma regla de F. Contratos de «Facturación a la Fecha»). <strong>Garantía</strong>: la valorización ' +
+    'de cada garantía de la hoja «Valorizacion Garantías», su Mantenimiento Anual Asociado / 12 en cada mes vigente. ' +
+    '<strong>Spot</strong>: el resto de lo facturado en el trimestre. Clic en Contrato o Garantía para ver cada contrato. ' +
+    (neg.length ? 'En ' + neg.join(', ') + ' Spot sale negativo: lo facturado fue menos que las cuotas de contrato más la ' +
+      'valorización de garantías del período. ' : '') +
+    (Q.some(q => q[4]) ? '* Trimestre en curso: sólo con los datos hasta la fecha' +
+      (F.fecha_datos ? ', la última factura del ' + F.fecha_datos.split('-').reverse().join('/') +
+        (F.prop_mes_corte < 1 ? '; la cuota de contrato y la valorización de garantía de ' + MES_CORTE_NOMBRE.toLowerCase() +
+          ' van sólo por los días hasta esa fecha (' + Math.round(F.prop_mes_corte * 100) + '% del mes)' : '') : '') + '. ' : '') +
+    'No depende del filtro de tipo de cliente.</p>';
   const lbl = document.getElementById('pf-trim-lbl');
-  if (lbl) lbl.textContent = fmtMM(t26) + ' ' + per + ' ' + ANO_ACTUAL + ' · ' + fmtMM(t25) + ' ' + anios[iP] + ' (año)';
+  if (lbl) lbl.textContent = ANO_ACTUAL + ' (' + per + '): Spot ' + pcs(sumA(G.spot, iA), t26) + ' · Contrato ' +
+    pcs(sumA(G.contrato, iA), t26) + ' · Garantía ' + pcs(sumA(G.garantia, iA), t26) + ' de ' + fmtMM(t26);
 }
