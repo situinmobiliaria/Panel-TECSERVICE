@@ -2103,7 +2103,8 @@ function vsIdx() {
     if (c.sin_nombre) return;
     pon(car, c.n, c); (c.alias || []).forEach(a => pon(car, a, c));
   });
-  (typeof DATA !== 'undefined' && Array.isArray(DATA) ? DATA : []).forEach(k => pon(ctr, k.cliente, k));
+  (typeof DATA !== 'undefined' && Array.isArray(DATA) ? DATA : []).concat(APP_DATA.contratos_vencidos || [])
+    .forEach(k => pon(ctr, k.cliente, k));
   (typeof PERDIDOS_VG !== 'undefined' && Array.isArray(PERDIDOS_VG) ? PERDIDOS_VG : []).forEach(p => pon(perd, p.cliente, p));
   VS.idx = { car: car, ctr: ctr, perd: perd, vis: vxIndice(vxBase(), b => b.n) };
   return VS.idx;

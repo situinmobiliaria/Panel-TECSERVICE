@@ -3,6 +3,10 @@
 // Depende de: datos.js, utils.js
 // ═══════════════════════════════════════════════════════════════
 
+// Contratos activos más los vencidos que el Excel sigue marcando «Activado»
+// (APP_DATA.contratos_vencidos): no cuentan en la cartera, pero acá se ven como «Vencido».
+const _hzTodos=()=>DATA.concat(((window.APP_DATA||{}).contratos_vencidos)||[]);
+
 let hzDays=90, hzChart=null, hzSrch='', hzTip='todos', hzRelF='todos';
 
 function initVenc(){
@@ -18,7 +22,7 @@ function initVenc(){
 function setHz(d,btn){hzDays=d;document.getElementById('hz-sl').value=Math.min(d,730);document.getElementById('hz-lv').textContent=d>=9999?'Todos':d+'d';document.getElementById('hz-badge').textContent=d>=9999?'Todos':d+'d';document.querySelectorAll('.hbtn').forEach(b=>{b.classList.remove('on');b.style.cssText='';});btn.classList.add('on');renderHz();}
 
 function renderHz(){
-  const data=DATA.filter(d=>{
+  const data=_hzTodos().filter(d=>{
     const dOk=hzDays>=9999?true:d.dias_vence<=hzDays;
     const tOk=hzTip==='todos'||d.tipo===hzTip;
     const rOk=hzRelF==='todos'||(d.estado_relacion||'N/D')===hzRelF;
@@ -279,8 +283,8 @@ async function vencExportPDF(){
   if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
 
   const hoy = (window.APP_DATA || {}).hoy || '';
-  const enHz = h => DATA.filter(d=>d.dias_vence<=h).sort((a,b)=>a.dias_vence-b.dias_vence);
-  const perdidos = DATA.filter(d=>(d.estado_relacion||'')==='Perdido')
+  const enHz = h => _hzTodos().filter(d=>d.dias_vence<=h).sort((a,b)=>a.dias_vence-b.dias_vence);
+  const perdidos = _hzTodos().filter(d=>(d.estado_relacion||'')==='Perdido')
                        .sort((a,b)=>b.val-a.val);
 
   const paginas = [
@@ -359,7 +363,7 @@ function renderSemaforo(){
     {ns:'sn6',vs:'sv6',t:d=>d.dias_vence>180},
   ];
   bins.forEach(b=>{
-    const sub=DATA.filter(b.t);
+    const sub=_hzTodos().filter(b.t);
     const com=sub.filter(d=>d.tipo==='Comercial');
     const gar=sub.filter(d=>d.tipo==='Garantia');
     document.getElementById(b.ns).textContent=sub.length;

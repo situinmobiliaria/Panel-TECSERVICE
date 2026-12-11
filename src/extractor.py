@@ -115,7 +115,7 @@ JS_FILES = [
     "hoja_plan_rm.js",
     "hoja_cartera_st.js",
     "hoja_citas.js", "hoja_cli_rel.js", "hoja_pipeline.js", "hoja_brechas.js",
-    "hoja_ppto2027.js",
+    "hoja_ppto2027.js", "hoja_biobio.js",
 ]
 
 # PANEL_HOY=AAAA-MM-DD reprocesa un Excel con la fecha de corte en que se cargó
@@ -6243,7 +6243,7 @@ def enrich_mapa_data(mapa_data, contratos, satisf):
     """Agrega conteo de contratos activos y satisfacción. cc ya viene del Excel."""
     active_by_cli = {}
     for c in contratos:
-        if c["estado"] != "Activado":
+        if c["estado"] != "Activado" or c["dias_vence"] < 0:
             continue
         cli = c["cliente"].upper().strip()
         active_by_cli[cli] = active_by_cli.get(cli, 0) + 1
@@ -6727,6 +6727,94 @@ def build_fact_naturaleza(gar_rows, bbdd, contratos, mes_corte):
     return res
 
 
+def build_region_biobio(bbdd, contratos, gar_rows, citas, mapa_data, region_clientes, mes_corte):
+    """Pestaña «Región Bío Bío» (pedido del 09-12-2026): clientes 2025 vs 2026,
+    evolución de la facturación y de los contratos, y seguimiento de las OTs de
+    servicio de los clientes de la región.
+
+    Un cliente es de Bío Bío si así lo dice la hoja «BASE MAPA» (columna Región)
+    o la hoja «Región Clientes» (Región del Biobío). Los nombres se cruzan
+    normalizados y, si no calzan exacto, por inclusión de uno en otro (mínimo
+    10 letras), igual que el resto del panel. Ñuble va aparte: es región propia.
+      · Facturación: misma base de «Ingresos Totales» (BBDD, servicio), por
+        cliente y mes; el año en curso llega hasta el mes de corte.
+      · Contratos: CONTRATOS TODOS; vigente en una fecha = la fecha cae entre
+        su inicio y su término. Valor anual: el del contrato o, en garantías,
+        el Mantenimiento Anual de «Valorizacion Garantías».
+      · OTs: citas de servicio completadas (hoja «Citas Servicios
+        Trimestrales», ya leída en APP_DATA.citas); acá van los índices de sus
+        clientes que son de la región.
+    """
+    claves = set()
+    for e in (mapa_data or []):
+        if "BIO" in _norm_cli(e.get("region") or "").replace(" ", ""):
+            k = _norm_cli(e.get("n", ""))
+            if k:
+                claves.add(k)
+    for k, rg in (region_clientes or {}).items():
+        if rg == "Biobío" and k:
+            claves.add(k)
+
+    cache = {}
+    def es_bb(nombre):
+        k = _norm_cli(nombre)
+        if k not in cache:
+            ok = k in claves
+            if not ok and len(k) >= 10:
+                ok = any(len(b) >= 10 and (b in k or k in b) for b in claves)
+            cache[k] = ok
+        return cache[k]
+
+    anios = [ANO - 1, ANO]
+    hasta = {ANO - 1: 12, ANO: mes_corte}
+
+    # Facturación por cliente y mes
+    mens = bbdd.get("mensual_cli_anio", {})
+    tipo_map = bbdd.get("tipo_cli_map", {})
+    # Un mismo cliente puede venir con el nombre escrito distinto de un año a
+    # otro («REDLASER CONCEPCION SPA» / «S.P.A.»): se juntan ignorando la
+    # puntuación, para que no aparezca como perdido y nuevo a la vez.
+    cli = {}
+    for y in sorted(anios, reverse=True):
+        for nombre, arr in mens.get(y, {}).items():
+            if not es_bb(nombre):
+                continue
+            k = re.sub(r"[^A-Z0-9]", "", _norm_cli(nombre))
+            d = cli.setdefault(k, {"n": nombre, "tipo": tipo_map.get(nombre) or "",
+                                   "m": {str(a): [0] * 12 for a in anios}})
+            d["m"][str(y)] = [a + (round(v) if m < hasta[y] else 0) for m, (a, v) in enumerate(zip(d["m"][str(y)], arr))]
+    clientes = [c for c in cli.values() if any(any(v for v in c["m"][str(y)]) for y in anios)]
+
+    # Contratos
+    gar_val = {str(g["n"]): g["anual"] for g in (gar_rows or [])}
+    ini_per = date(ANO - 1, 1, 1)
+    conts = []
+    for c in contratos:
+        if not es_bb(c["cliente"]) or c["fin"] < ini_per.isoformat():
+            continue
+        es_gar = c["tipo"] != "Comercial"
+        val = (gar_val.get(str(c["n"])) or c.get("val") or 0) if es_gar else (c.get("val") or 0)
+        conts.append({"n": c["n"], "cli": c["cliente"], "tipo": "GAR" if es_gar else "COM",
+                      "ini": c["inicio"], "fin": c["fin"], "estado": c["estado"],
+                      "linea": c.get("linea_negocio") or "", "prog": c.get("programa") or "",
+                      "val": round(val or 0)})
+    conts.sort(key=lambda x: (x["cli"], x["ini"]))
+
+    # OTs: clientes de APP_DATA.citas que son de la región
+    ot_cli = [i for i, n in enumerate((citas or {}).get("clientes", [])) if es_bb(n)]
+    n_ot = sum(1 for f in (citas or {}).get("filas", []) if f[1] in set(ot_cli))
+
+    print(f"       Región Bío Bío: {len(claves)} nombres en la región | {len(clientes)} clientes con "
+          f"facturación {ANO - 1}-{ANO} | {len(conts)} contratos | {n_ot} OTs")
+    return {
+        "anios": anios, "mes_corte": mes_corte, "fecha_datos": bbdd.get("fecha_ult_fact") or "",
+        "clientes": sorted(clientes, key=lambda c: -sum(c["m"][str(ANO)])),
+        "contratos": conts,
+        "ot_cli": ot_cli,
+        "hoy": TODAY.isoformat(),
+    }
+
+
 def build_nuevos_cli(bbdd, contratos, panel):
     """Clientes nuevos por año, con una sola regla para todo el panel
     (definida el 02-12-2026):
@@ -6884,7 +6972,7 @@ def build_app_data(contratos, panel_raw, bbdd, visitas, satisf, mes_corte, anali
     ytd_cli_26  = bbdd.get("ytd_cli_2026", {})
 
     # Clientes con contratos activos reales (para override de tiene_contrato)
-    active_contract_clients = {c["cliente"] for c in contratos if c["estado"] == "Activado"}
+    active_contract_clients = {c["cliente"] for c in contratos if c["estado"] == "Activado" and c["dias_vence"] >= 0}
 
     # Índice de facturación del año normalizado. El match exacto perdía
     # clientes por diferencias de tipografía entre FACTURACION y la BBDD
@@ -7213,14 +7301,20 @@ def build_data_arrays(contratos, panel_raw):
         contratos_by_cliente[c["cliente"]].append(c)
     clientes_vigentes = clientes_con_contrato_vigente(contratos)
 
-    # DATA: only active contracts
-    data = []
+    # DATA: contratos activos. Un contrato cuya fecha de término ya pasó deja
+    # de contar como activo aunque CONTRATOS TODOS lo siga marcando
+    # «Activado» (la columna Estado se actualiza a mano y queda atrasada; el
+    # 10-12-2026 eran 29 contratos y MM$195 de cartera). Esos van aparte, en
+    # APP_DATA.contratos_vencidos, para que Vencimientos los siga mostrando
+    # como «Vencido» y la ficha de cada cliente muestre su último contrato.
+    data, vencidos = [], []
     for c in contratos:
         if c["estado"] != "Activado":
             continue
         d = {k: v for k, v in c.items() if k not in _DATA_EXCLUDE}
         d["estado_relacion"] = panel_rel_map.get(c["cliente"], "Nuevo")
-        data.append(d)
+        (vencidos if c["dias_vence"] < 0 else data).append(d)
+    build_data_arrays.vencidos = vencidos
 
     # NC_DATA: contratos activos de clientes nuevos (ver build_nuevos_cli)
     nc_data = [d for d in data if d["es_nuevo"]]
@@ -7582,6 +7676,8 @@ def main():
         app_data["ppto2027"]["comp"] = comparativo_eerr(app_data["ppto2027"], ppto26, real_ss)
     citas_con_coordinador(citas, contratos, propietarios)
     app_data["eerr_dir"] = eerr_dir
+    app_data["region_biobio"] = build_region_biobio(bbdd, contratos, gar_valoriz, citas, mapa_data,
+                                                    region_clientes, mes_corte)
     # Un lector que no encuentra su hoja, o la encuentra rota, devuelve un dict
     # vacío sin quejarse, y el tablero sale con esa sección en blanco sin que
     # nadie lo note hasta que alguien la abre. Paso el 11-09-2026 con
@@ -7658,6 +7754,9 @@ def main():
     app_data["actualizado_iso"] = _ahora.isoformat()
     print(f"       {app_data['actualizado_label']}")
     data, nc_data, perdidos = build_data_arrays(contratos, panel_raw)
+    app_data["contratos_vencidos"] = build_data_arrays.vencidos
+    print(f"       Vencidos que el Excel sigue marcando «Activado»: {len(build_data_arrays.vencidos)} contratos "
+          f"(MM${sum(d['val'] for d in build_data_arrays.vencidos)/1e6:.1f}), fuera de la cartera activa")
     total_com_val = sum(d["val"] for d in data if d["tipo"] == "Comercial")
     total_gar_val = sum(d["val"] for d in data if d["tipo"] == "Garantia")
     print(f"       DATA: {len(data)} contratos | Cartera COM: MM${total_com_val/1e6:.1f} | GAR: MM${total_gar_val/1e6:.1f} | Total: MM${(total_com_val+total_gar_val)/1e6:.1f}")

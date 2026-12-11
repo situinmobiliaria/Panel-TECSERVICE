@@ -79,7 +79,7 @@ async function generarPDF() {
         const v30=DATA.filter(d=>d.dias_vence>=0&&d.dias_vence<=30).length;
         const v60=DATA.filter(d=>d.dias_vence>30&&d.dias_vence<=60).length;
         const v90=DATA.filter(d=>d.dias_vence>60&&d.dias_vence<=90).length;
-        const venc=DATA.filter(d=>d.dias_vence<0).length;
+        const venc=((window.APP_DATA||{}).contratos_vencidos||[]).length;
         return[
           {l:'Vencidos',v:venc,c:'#C00000'},
           {l:'≤30 días',v:v30,c:'#C00000'},

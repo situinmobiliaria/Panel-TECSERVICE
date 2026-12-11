@@ -275,7 +275,7 @@ let _pfCtrIdx = null;
 function _pfContratosIdx(){
   if(_pfCtrIdx) return _pfCtrIdx;
   const porNom = {};
-  (typeof DATA !== 'undefined' ? DATA : []).forEach(c => {
+  (typeof DATA !== 'undefined' ? DATA : []).concat(APP_DATA.contratos_vencidos || []).forEach(c => {
     const k = _mgNorm(c.cliente); (porNom[k] = porNom[k] || []).push(c);
   });
   const idx = {};
