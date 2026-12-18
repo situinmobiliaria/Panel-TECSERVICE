@@ -280,7 +280,7 @@
     return '<div class="sh"><h2>Región Bío Bío</h2><div class="sh-line"></div><span class="sh-tag">' + yP + ' vs ' + yA + ' · datos al ' +
       fecha(R.fecha_datos) + '</span></div>' +
       '<p style="font-size:.62rem;color:var(--mut);margin:-.3rem 0 .9rem;line-height:1.5">Clientes de la Región del Biobío según «BASE MAPA» y ' +
-      '«Región Clientes» (Ñuble va aparte). Facturación de servicio con la base de «Ingresos Totales»: Servicio Técnico, REAS y Trazabilidad.</p>' +
+      '«Región Clientes» (Ñuble va aparte). Facturación de servicio con la base de «Ingresos Totales»: Servicio Técnico y Trazabilidad (sin REAS).</p>' +
       sub('Clientes ' + yP + ' vs ' + yA) + '<div id="bb-kpi-cli" style="' + g(5) + '"></div>' +
       card('Clientes que facturan cada mes', 'bb-g-cli', '', cv('bb-c-cli', 230)) +
       card('Clientes de la región', 'bb-t-cli') +

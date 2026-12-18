@@ -639,7 +639,7 @@ def read_bbdd(xlsx_path):
     # Facturación anual por cliente, con la misma base de servicio, para los
     # clientes nuevos por año: nuevo del año X = facturó en X y nada en X−1
     # (ver build_nuevos_cli). El año en curso llega hasta el mes de corte.
-    anual_cli, mensual_cli_anio = {}, {}
+    anual_cli, mensual_cli_anio, mensual_cli_anio_sr = {}, {}, {}
     for _y in (ANO - 2, ANO - 1, ANO):
         _s = df_ytd_base[df_ytd_base[c_ano] == _y]
         if _y == ANO:
@@ -650,6 +650,13 @@ def read_bbdd(xlsx_path):
             if 1 <= int(_mes) <= 12:
                 _m.setdefault(_k, [0.0] * 12)[int(_mes) - 1] = float(_v)
         mensual_cli_anio[_y] = _m
+        # Misma base sin REAS (pestaña Región Bío Bío, pedido del 18-12-2026)
+        _m2 = {}
+        _s2 = _s[_s[c_catalogo] != "REAS"]
+        for (_k, _mes), _v in _s2.groupby([c_cliente, c_mes])[c_monto].sum().items():
+            if 1 <= int(_mes) <= 12:
+                _m2.setdefault(_k, [0.0] * 12)[int(_mes) - 1] = float(_v)
+        mensual_cli_anio_sr[_y] = _m2
     # Fecha de la última factura del año en curso (col N «Fecha»): hasta dónde
     # llegan los datos del mes de corte.
     _f = pd.to_datetime(df_ytd_base[(df_ytd_base[c_ano] == ANO) & (df_ytd_base[c_mes] <= mes_corte)][cols[13]],
@@ -706,6 +713,7 @@ def read_bbdd(xlsx_path):
         "mensual_por_cliente":   mensual_por_cliente,
         "anual_cli":             anual_cli,
         "mensual_cli_anio":      mensual_cli_anio,
+        "mensual_cli_anio_sin_reas": mensual_cli_anio_sr,
         "fecha_ult_fact":        fecha_ult_fact,
     }
 
@@ -6769,7 +6777,7 @@ def build_region_biobio(bbdd, contratos, gar_rows, citas, mapa_data, region_clie
     hasta = {ANO - 1: 12, ANO: mes_corte}
 
     # Facturación por cliente y mes
-    mens = bbdd.get("mensual_cli_anio", {})
+    mens = bbdd.get("mensual_cli_anio_sin_reas", {})  # sin REAS (pedido 18-12-2026)
     tipo_map = bbdd.get("tipo_cli_map", {})
     # Un mismo cliente puede venir con el nombre escrito distinto de un año a
     # otro («REDLASER CONCEPCION SPA» / «S.P.A.»): se juntan ignorando la
